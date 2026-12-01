@@ -1,6 +1,11 @@
 # 02_PROJECT_STATUS — Aurora HIS: the changing record
 
-**Last updated: 2026-12-01 · current through the OWNER DECISION that the CI
+**Last updated: 2026-12-02 · current through THE 1.4.0 UPDATE PACKAGE, BUILT:
+PR #234 merged to `main` (`954c958`), and the owner ran the protected build,
+which produced `AuroraUpdate-1.4.0-PROTECTED.exe` and its ledger line
+(`release: update 1.4.0`). It is not installed at the hospital yet, and
+release gate (b) is still OPEN — the record below. Prior (2026-12-01):
+the OWNER DECISION that the CI
 jobs run on the build machine (`verificationSource = local`): GitHub Actions
 is billing-locked and will not be restored, so `scripts/verify-local.py` runs
 `ci.yml`'s four jobs locally and boots the update package, and the ship gate
@@ -147,6 +152,40 @@ After: 21,958 → 11,177 lines; `## Current Status` and `## PR history` each
 appear once. The long-line duplicates that remain (15) are deliberate repeated
 boilerplate — one 3-line supersede note carried by five separate records — not a
 structural copy. No record's text was altered, reordered or removed.]*
+
+**2026-12-02 · THE 1.4.0 UPDATE PACKAGE, BUILT (`AuroraUpdate-1.4.0-PROTECTED.exe`
+from `main` `954c958`; not yet installed at the hospital; release gate (b)
+still OPEN).**
+
+- **Merge.** `scripts/verify-local.py` ran on `5b14961`, tree `ddb5db0c`:
+  - all four `ci.yml` jobs were green, with only the one committed exclusion;
+  - all 15 package-boot checks passed.
+
+  PR #234 then merged into `main` as `954c958`. That is a merge commit of
+  `5b14961` on `f0bf464`, and its tree is that same verified tree. GitHub
+  marks the PR merged. The workflows GitHub queues on `main` still fail
+  without starting, because of the billing lock. That is not a test result.
+- **Build.** The owner ran `installer\build-protected.ps1 -UpdateOnly` on
+  `954c958` and typed the company password. Results:
+  - Version gate: 1.4.0 is greater than the last shipped update, 1.2.0.
+  - Ship gate: authorized on the local record. Its NOT VERIFIED line names
+    GitHub Actions, the excluded provisioning step, and the 16 clinical suites.
+  - `version.json`: 1.4.0, migration head
+    `20261015232419_AddOrderNursingSchedule`, commit `954c9586`. On a 1.3.0
+    install this update therefore runs a migration.
+- **Artifact.** `installer\Output\AuroraUpdate-1.4.0-PROTECTED.exe`:
+  - 37,336,215 bytes;
+  - sha256 `a6ad82f26902863484d6125fe076202895c8082af3677f237a06b3fbd1d9a706`,
+    re-hashed after the build and matching it;
+  - ProductVersion 1.4.0;
+  - not code-signed. No build script has a signing step.
+
+  The ledger line `1.4.0 update new 2026-12-01T22:33:42Z 954c958 sha256
+  a6ad82f269028634` is committed as `release: update 1.4.0`.
+- **Still OPEN.** Release gate (b): the rollback drill on a real Windows test
+  install, before the hospital is updated (`installer/README.md` item 17,
+  steps 1–6). The package is built, but 1.4.0 is not releasable until gate (b)
+  closes or the owner decides otherwise.
 
 **2026-12-01 · OWNER DECISION — CI RUNS ON THE BUILD MACHINE, NOT ON GITHUB
 (`verificationSource = local`).** The 1.4.0 commits were pushed to draft PR
