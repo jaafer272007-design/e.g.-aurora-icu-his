@@ -125,6 +125,27 @@ already-shipped version to prove the refusal fires. `build.ps1` /
 `build-all.ps1` produce `-UNPROTECTED` smoke artifacts that never ship and are
 deliberately not gated.
 
+### Before a shipping build: verify the commit on the build machine
+
+Since 2026-12-01 GitHub Actions does not run for this repository (the account
+is billing-locked, and the owner decided not to restore it), so the ship gate
+reads its CI evidence from the build machine instead:
+`verificationSource` is `local` in `scripts/ship-requirements.json`. On the
+commit you are about to ship (merged to `main`, clean tree), run once:
+
+```powershell
+python scripts\verify-local.py        # about 10 minutes; needs PostgreSQL, .NET 8, Node, Git Bash, PyYAML
+```
+
+It runs `ci.yml`'s four required jobs from the YAML itself on a clean checkout
+of that commit, boots the update package the run built against a real
+PostgreSQL (restart and concurrent boot included), and writes one record per
+content tree under `%LOCALAPPDATA%\Aurora\ship-evidence\`. `build-protected.ps1`
+refuses (`LOCAL-EVIDENCE-MISSING`) until that record exists and is green. The
+one step it may leave out, and why, is listed in `localExcludedSteps`; the
+gate prints it on every build. Set `verificationSource` back to `github` when
+Actions runs again.
+
 ## Build the installer (on a build machine — SDK/Node/Inno/internet)
 
 The **build** machine needs the .NET 8 SDK, Node, [Inno Setup 6](https://jrsoftware.org/isinfo.php), and internet. The **hospital** machine needs none of it — including the one runtime the bundled PostgreSQL binaries depend on, the **Microsoft Visual C++ runtime**, which is *not* part of Windows: the installer **carries it** (`vc_redist.x64.exe`, staged by `build.ps1` step 3b, Microsoft-signed) and installs it silently on the hospital machine before the database is set up, so a freshly imaged PC works next-next-finish. *(Until 2026-09-05 this was an undeclared prerequisite: a clean laptop failed at "Setting up Aurora" with `initdb failed (-1073741515)` = `STATUS_DLL_NOT_FOUND`.)*

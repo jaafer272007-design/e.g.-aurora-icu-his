@@ -1,6 +1,11 @@
 # 02_PROJECT_STATUS — Aurora HIS: the changing record
 
-**Last updated: 2026-12-01 · current through THE 1.4.0 HOSPITAL UPDATE,
+**Last updated: 2026-12-01 · current through the OWNER DECISION that the CI
+jobs run on the build machine (`verificationSource = local`): GitHub Actions
+is billing-locked and will not be restored, so `scripts/verify-local.py` runs
+`ci.yml`'s four jobs locally and boots the update package, and the ship gate
+reads its record instead of GitHub — the record below. Prior (same day):
+THE 1.4.0 HOSPITAL UPDATE,
 PREPARED (branch `claude/restricted-role-access` from `8c116d1`; local
 verification on synthetic data; not yet merged or built): the receptionist and
 physiotherapist lock-out fixed; receptionist registration with no bed and
@@ -142,6 +147,70 @@ After: 21,958 → 11,177 lines; `## Current Status` and `## PR history` each
 appear once. The long-line duplicates that remain (15) are deliberate repeated
 boilerplate — one 3-line supersede note carried by five separate records — not a
 structural copy. No record's text was altered, reordered or removed.]*
+
+**2026-12-01 · OWNER DECISION — CI RUNS ON THE BUILD MACHINE, NOT ON GITHUB
+(`verificationSource = local`).** The 1.4.0 commits were pushed to draft PR
+#234 (`dcfd0f7`). GitHub then refused to start every job: all four `ci.yml`
+jobs (run 46719471203) and the Pages deploy failed with "The job was not
+started because your account is locked due to a billing issue". Nothing ran.
+The owner decided not to restore GitHub billing and to go around it. That
+matters because the ship gate (`installer/ship-gate.ps1`) read invariants B
+(`ci.yml` green) and C (a real build boots and serves) from GitHub only, so no
+protected build was possible at all. This is the same situation as the
+2026-09-07 Render ruling, with a different cloud, and it is handled the same
+way: the source of the evidence changes, the standard does not.
+
+- **`scripts/ship-requirements.json`.** It gains `verificationSource`
+  (`github` | `local`, refused if any other value), a written
+  `verificationSourceReason`, `localEvidenceDir`, and `localExcludedSteps`.
+  The exclusion list has exactly one entry: the installer-powershell step
+  that registers a scheduled task and a firewall rule. That step needs
+  administrator rights and would change the build machine's own security
+  settings. The scripts it measures are unchanged since 1.3.0, and GitHub ran
+  the step green on `2c92e91` and `f0bf464`.
+- **`scripts/verify-local.py`.** It runs `ci.yml`'s four required jobs from
+  the YAML file itself, read from the commit, step by step, in a throwaway
+  git worktree. Each job starts from a clean checkout. The tool stand-ins:
+  - The postgres service container is a throwaway PostgreSQL cluster on
+    localhost:5432, reached through a `docker ps` / `docker exec` shim.
+  - `python3` is this machine's Python, with the CR stripped from its output.
+  - .NET is pinned to an 8.0 SDK.
+  - Shell flags match GitHub's templates.
+
+  The script then boots the Windows update package that the run built,
+  against a fresh PostgreSQL in production mode, and checks:
+  - the build is the commit;
+  - the app page is served;
+  - the bootstrap admin can sign in and change the password;
+  - the patient list is empty;
+  - the password still works after a restart;
+  - two copies booted at once come up with no migration-race crash.
+
+  It writes one record per content tree under `%LOCALAPPDATA%`.
+- **The gate.** `Test-ShipLocalEvidence` holds that record to the GitHub
+  path's rules:
+  - every required job and every step is green;
+  - nothing is skipped except the committed list;
+  - the record matches this content tree;
+  - the booted build is the verified commit.
+
+  There are three new refusal classes. A banner names the switch and the
+  excluded step on every build, and the final verdict lists both under NOT
+  VERIFIED. The GitHub path is kept and still tested, so going back is one
+  field. `installer/test-ship-gate.ps1`: 177/177 on Windows PowerShell 5.1.
+- **How it was proved.** The runner was shaken down on `dcfd0f7`:
+  - all four jobs ran green locally, with every step run except the one
+    excluded step;
+  - the package boot passed after two corrections to the runner itself: it
+    sets `GITHUB_RUN_ID`, which `ci.yml` uses to make its probe codes unique,
+    and it sets `PORT`, which is the variable the server actually binds.
+
+  The record that authorizes the protected build is written for this commit's
+  own content tree, after this commit, by running `verify-local.py` on it.
+  Then PR #234 merges to `main`, and the owner runs
+  `build-protected.ps1 -UpdateOnly` and types the password.
+- **Still OPEN.** Release gate (b), the drill on a real Windows install, is
+  open as before. This change does not touch it.
 
 **2026-12-01 · THE 1.4.0 HOSPITAL UPDATE, PREPARED — RESTRICTED-ROLE ACCESS,
 RECEPTION REGISTRATION WITH DOCTOR-OR-NURSE PLACEMENT, AND RELEASE GATE (a)

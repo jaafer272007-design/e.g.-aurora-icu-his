@@ -33,6 +33,17 @@
        is not evidence; a green run for another commit with EQUAL trees is
        (content equality cuts both ways).
 
+  WHERE B AND C ARE PROVED (owner decision 2026-12-01). verificationSource
+  in scripts/ship-requirements.json is 'github' or 'local'. With 'local',
+  GitHub Actions is not consulted: scripts/verify-local.py runs ci.yml's
+  own jobs on the build machine against a clean checkout of the content,
+  boots the update package that run built, and writes one record per
+  content tree under %LOCALAPPDATA%; Test-ShipLocalEvidence holds that
+  record to the same rules (every required job and step green, nothing
+  skipped but the committed localExcludedSteps). The banner names the
+  switch and every excluded step on every run, and the final verdict
+  lists them under NOT VERIFIED.
+
   FAIL-CLOSED. Every failure - including "verification is unavailable"
   (no network, no GitHub API, staging suspended) - is a REFUSAL, never a
   warning. Refusals are message-discriminated: each carries one class
@@ -85,7 +96,10 @@ $script:ShipGateClasses = @(
   'SUITE-INVENTORY-DRIFT',   # ship-requirements.json and .github/workflows disagree about the suite set
   'SUITE-EVIDENCE-MISSING',  # a required suite has no completed run
   'SUITE-RED',               # a required suite's latest completed run failed
-  'SUITE-STALE-CONTENT'      # a required suite's green run verified different content
+  'SUITE-STALE-CONTENT',     # a required suite's green run verified different content
+  'LOCAL-EVIDENCE-MISSING',  # verificationSource=local and no local record exists for this content
+  'LOCAL-EVIDENCE-RED',      # the local record says a job, step or the package boot failed
+  'LOCAL-EVIDENCE-INCOMPLETE' # the local record skipped something the committed list does not allow
 )
 
 function New-ShipVerdict {
@@ -108,7 +122,8 @@ function Get-ShipRequirementProblems {
   $need = @('schema', 'ciWorkflowFile', 'ciRequiredJobs', 'applianceWorkflowFile',
             'serverContextPaths', 'frontendContextPaths', 'deployedSuites',
             'frontendContextSuites', 'clinicalSuitesGate', 'clinicalSuitesGateReason',
-            'githubRepo', 'githubApi', 'stagingApi', 'stagingPages', 'mainRef')
+            'githubRepo', 'githubApi', 'stagingApi', 'stagingPages', 'mainRef',
+            'verificationSource', 'verificationSourceReason', 'localEvidenceDir', 'localExcludedSteps')
   foreach ($k in $need) {
     if ($null -eq $Req.psobject.Properties[$k]) { $problems += "missing required field '$k'" }
   }
@@ -147,6 +162,30 @@ function Get-ShipRequirementProblems {
   }
   if ($Req.applianceWorkflowFile -notmatch '^[A-Za-z0-9._-]+\.ya?ml$') {
     $problems += "applianceWorkflowFile '$($Req.applianceWorkflowFile)' is not a workflow file name"
+  }
+  # WHERE B AND C ARE PROVED (owner decision 2026-12-01). The same airtightness
+  # as clinicalSuitesGate: an unrecognised value is refused, never defaulted,
+  # and moving the proof off GitHub must carry a written reason in the commit.
+  if (@('github', 'local') -notcontains [string]$Req.verificationSource) {
+    $problems += "verificationSource is '$($Req.verificationSource)' - it must be exactly 'github' or 'local'; an unrecognised value is refused rather than assumed"
+  }
+  if ([string]::IsNullOrWhiteSpace([string]$Req.verificationSourceReason)) {
+    $problems += "verificationSourceReason is empty - where the CI evidence comes from has to carry a written reason that ships with the commit"
+  }
+  if ([string]$Req.localEvidenceDir -notmatch '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$') {
+    $problems += "localEvidenceDir '$($Req.localEvidenceDir)' must be a plain relative folder under %LOCALAPPDATA% (letters, digits, . _ - and /)"
+  }
+  foreach ($x in @($Req.localExcludedSteps)) {
+    if ($null -eq $x) { continue }
+    if (@($Req.ciRequiredJobs) -notcontains [string]$x.job) {
+      $problems += "localExcludedSteps names job '$($x.job)', which is not one of ciRequiredJobs"
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$x.step)) {
+      $problems += "a localExcludedSteps entry has no step name"
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$x.reason)) {
+      $problems += "localExcludedSteps entry '$($x.step)' has no written reason - every step left out of the local run must say why"
+    }
   }
   return ,$problems
 }
@@ -279,6 +318,88 @@ function Test-ShipAppliance {
     return New-ShipVerdict $false 'APPLIANCE-STALE-CONTENT' ("$($Req.applianceWorkflowFile)'s latest green run (head $($App.headSha.Substring(0,8))) booted DIFFERENT server content than commit $($Sha.Substring(0,8)) ($($srvDiff -join ', ') differ). A green boot of different bytes is not evidence - push this content and let the appliance workflow run on it. (Trees are compared, never version strings.)")
   }
   return New-ShipVerdict $true '' ("a real appliance built from this content booted and served ($($Req.applianceWorkflowFile) run $($App.runId), head $($App.headSha.Substring(0,8)))")
+}
+
+# ---- B + C, SOURCED ON THE BUILD MACHINE (owner decision 2026-12-01) (pure) --
+# verificationSource = 'local': GitHub Actions will not start jobs on this
+# account, so scripts/verify-local.py runs ci.yml's jobs here, on a clean
+# checkout of the content being shipped, then boots the update package that
+# run built against a real PostgreSQL. It writes ONE record per content tree.
+# This judge reads that record and holds it to the same rules the GitHub path
+# holds a workflow run to: every required job present and green, every step
+# green, and nothing skipped except the steps the COMMITTED localExcludedSteps
+# list names. A record for different bytes is not evidence (content equality,
+# as everywhere in this gate). $Lev: @{ tree; treeOk; path; read; error; record }.
+function Test-ShipLocalEvidence {
+  param(
+    [Parameter(Mandatory)]$Req,
+    [Parameter(Mandatory)]$Lev,
+    [Parameter(Mandatory)][string]$Sha
+  )
+  $short = $Sha.Substring(0, 8)
+  $how = "run it on this commit: python scripts\verify-local.py (it takes about 10 minutes and needs PostgreSQL, .NET 8, Node and Git Bash on this machine)"
+  if (-not $Lev.treeOk -or $Lev.tree -notmatch '^[0-9a-f]{40}$') {
+    return New-ShipVerdict $false 'VERIFY-UNAVAILABLE' ("cannot read the content tree of $short`: $($Lev.error) - the gate refuses when it cannot identify what would ship")
+  }
+  if (-not $Lev.read) {
+    return New-ShipVerdict $false 'LOCAL-EVIDENCE-MISSING' ("no local verification record exists for this content (tree $($Lev.tree.Substring(0,8)), expected at $($Lev.path)). $($Lev.error) Nothing has run ci.yml against these bytes - $how.")
+  }
+  $rec = $Lev.record
+  if ($null -eq $rec -or [string]$rec.schema -ne 'aurora-local-ci/1') {
+    return New-ShipVerdict $false 'VERIFY-MALFORMED' ("$($Lev.path) is not an aurora-local-ci/1 record - delete it and $how.")
+  }
+  if ([string]$rec.tree -ne $Lev.tree) {
+    return New-ShipVerdict $false 'LOCAL-EVIDENCE-MISSING' ("$($Lev.path) verified tree $([string]$rec.tree), not this commit's $($Lev.tree) - a green run against different bytes is not evidence; $how.")
+  }
+  if ([string]$rec.workflow -ne [string]$Req.ciWorkflowFile) {
+    return New-ShipVerdict $false 'LOCAL-EVIDENCE-INCOMPLETE' ("the local record ran '$($rec.workflow)', not $($Req.ciWorkflowFile) - $how.")
+  }
+  $allowed = @{}
+  foreach ($x in @($Req.localExcludedSteps)) {
+    if ($null -ne $x) { $allowed["$($x.job)|$($x.step)"] = $true }
+  }
+  foreach ($needJob in @($Req.ciRequiredJobs)) {
+    $job = $null
+    foreach ($j in @($rec.jobs)) { if ([string]$j.name -eq [string]$needJob) { $job = $j; break } }
+    if ($null -eq $job) {
+      return New-ShipVerdict $false 'LOCAL-EVIDENCE-INCOMPLETE' ("required job '$needJob' is not in the local record - $how.")
+    }
+    $steps = @($job.steps | Where-Object { $null -ne $_ })
+    if ($steps.Count -lt 1) {
+      return New-ShipVerdict $false 'LOCAL-EVIDENCE-INCOMPLETE' ("required job '$needJob' has no steps in the local record - an empty job proves nothing.")
+    }
+    foreach ($s in $steps) {
+      $c = [string]$s.conclusion
+      if ($c -eq 'success' -or $c -eq 'setup-action') { continue }
+      if ($c -eq 'excluded') {
+        if (-not $allowed.ContainsKey("$needJob|$($s.name)")) {
+          return New-ShipVerdict $false 'LOCAL-EVIDENCE-INCOMPLETE' ("the local run skipped '$($s.name)' in job '$needJob', and scripts/ship-requirements.json localExcludedSteps does not allow that step to be left out.")
+        }
+        continue
+      }
+      return New-ShipVerdict $false 'LOCAL-EVIDENCE-RED' ("job '$needJob' step '$($s.name)' concluded '$c' in the local run - nothing ships on a red $($Req.ciWorkflowFile). Logs: $([string]$rec.logs)")
+    }
+    if ([string]$job.conclusion -ne 'success') {
+      return New-ShipVerdict $false 'LOCAL-EVIDENCE-RED' ("job '$needJob' concluded '$($job.conclusion)' in the local run.")
+    }
+  }
+  $app = $rec.appliance
+  if ($null -eq $app -or [string]$app.conclusion -ne 'success') {
+    $ac = 'missing'
+    if ($null -ne $app) { $ac = [string]$app.conclusion }
+    return New-ShipVerdict $false 'LOCAL-EVIDENCE-RED' ("the update package built from this content did not boot and serve in the local run (package boot: $ac) - nothing built from it ships. Logs: $([string]$rec.logs)")
+  }
+  if ([string]$app.build -ne [string]$rec.commit) {
+    return New-ShipVerdict $false 'LOCAL-EVIDENCE-RED' ("the booted package reported build '$($app.build)', not the verified commit $($rec.commit) - it proves nothing about this content.")
+  }
+  if ([string]$rec.conclusion -ne 'success') {
+    return New-ShipVerdict $false 'LOCAL-EVIDENCE-RED' ("the local record's overall conclusion is '$($rec.conclusion)'.")
+  }
+  $skipped = @()
+  foreach ($x in @($Req.localExcludedSteps)) { if ($null -ne $x) { $skipped += "$($x.job): $($x.step)" } }
+  $skipText = 'no step excluded'
+  if ($skipped.Count -gt 0) { $skipText = "$($skipped.Count) step(s) excluded by the committed list" }
+  return New-ShipVerdict $true '' ("$($Req.ciWorkflowFile) run on this machine ($([string]$rec.finishedUtc), commit $(([string]$rec.commit).Substring(0,8)), same content): required jobs all green ($(@($Req.ciRequiredJobs) -join ', '); $skipText), and the update package built from it booted against a real PostgreSQL, served, survived a restart and a concurrent boot")
 }
 
 # ---- C (retained, NOT wired): staging serves this content (pure) -----------
@@ -649,6 +770,39 @@ function Get-ShipApplianceEvidence {
   return $ev
 }
 
+function Get-ShipLocalEvidence {
+  param(
+    [Parameter(Mandatory)][string]$RepoRoot,
+    [Parameter(Mandatory)]$Req,
+    [Parameter(Mandatory)][string]$Sha
+  )
+  $ev = @{ tree = ''; treeOk = $false; path = ''; read = $false; error = ''; record = $null }
+  $t = Invoke-ShipGit -RepoRoot $RepoRoot -GitArgs @('rev-parse', "$Sha^{tree}")
+  if ($t.code -ne 0 -or $t.out.Count -lt 1) {
+    $ev.error = "git rev-parse $Sha^{tree} failed"
+    return $ev
+  }
+  $ev.tree = ([string]$t.out[0]).Trim()
+  $ev.treeOk = $true
+  if (-not $env:LOCALAPPDATA) {
+    $ev.error = 'LOCALAPPDATA is not set, so the record folder cannot be found.'
+    return $ev
+  }
+  $dir = Join-Path $env:LOCALAPPDATA (([string]$Req.localEvidenceDir) -replace '/', '\')
+  $ev.path = Join-Path $dir "$($ev.tree).json"
+  if (-not (Test-Path -LiteralPath $ev.path)) {
+    $ev.error = ''
+    return $ev
+  }
+  try {
+    $ev.record = Get-Content -Raw -LiteralPath $ev.path | ConvertFrom-Json
+    $ev.read = $true
+  } catch {
+    $ev.error = "the record could not be parsed: $($_.Exception.Message)"
+  }
+  return $ev
+}
+
 function Get-ShipSuiteEvidence {
   param(
     [Parameter(Mandatory)][string]$RepoRoot,
@@ -754,8 +908,27 @@ function Invoke-ShipGate {
     SayGate ("    are NOT run and NOT required. clinicalSuitesGate = '$($req.clinicalSuitesGate)'.")
     SayGate ("    $($req.clinicalSuitesGateReason)")
     SayGate '    What IS still proved: the tree is clean and on the mainline, ci.yml'
-    SayGate '    is green on this exact commit, and a real appliance built from this'
+    SayGate '    is green on this exact content, and a real server built from this'
     SayGate '    content booted against a real database and served.'
+    SayGate ''
+  }
+
+  # The same rule as the clinical-suites banner: a change in WHERE the
+  # evidence comes from is said out loud on every run, before any evidence,
+  # with every step the local run is allowed to leave out named.
+  $localSource = [bool]([string]$req.verificationSource -eq 'local')
+  if ($localSource) {
+    SayGate ''
+    SayGate '*** GITHUB ACTIONS IS NOT PART OF THIS VERDICT ***'
+    SayGate ("    verificationSource = 'local'. $($req.verificationSourceReason)")
+    SayGate ("    What IS proved instead: $($req.ciWorkflowFile)'s jobs were run on THIS machine")
+    SayGate '    by scripts\verify-local.py against exactly this content and passed, and the'
+    SayGate '    update package that run built booted against a real PostgreSQL and served.'
+    foreach ($x in @($req.localExcludedSteps)) {
+      if ($null -eq $x) { continue }
+      SayGate ("    NOT RUN LOCALLY: [$($x.job)] $($x.step)")
+      SayGate ("      why: $($x.reason)")
+    }
     SayGate ''
   }
 
@@ -766,22 +939,31 @@ function Invoke-ShipGate {
   SayGate "source identity: $($v.reason)"
   $sha = $src.sha
 
-  # B. ci.yml green for this exact commit, by workflow identity.
-  SayGate "ci evidence: querying $($req.ciWorkflowFile) runs for $($sha.Substring(0,8))..."
-  $ci = Get-ShipCiEvidence -Req $req -Sha $sha
-  $v = Test-ShipCi -Req $req -Ci $ci -Sha $sha
-  if (-not $v.ok) { return $v }
-  SayGate "ci evidence: $($v.reason)"
+  if ($localSource) {
+    # B + C from the build machine's own record for this content.
+    SayGate "local evidence: reading the verify-local record for $($sha.Substring(0,8))'s content..."
+    $lev = Get-ShipLocalEvidence -RepoRoot $RepoRoot -Req $req -Sha $sha
+    $v = Test-ShipLocalEvidence -Req $req -Lev $lev -Sha $sha
+    if (-not $v.ok) { return $v }
+    SayGate "local evidence: $($v.reason)"
+  } else {
+    # B. ci.yml green for this exact commit, by workflow identity.
+    SayGate "ci evidence: querying $($req.ciWorkflowFile) runs for $($sha.Substring(0,8))..."
+    $ci = Get-ShipCiEvidence -Req $req -Sha $sha
+    $v = Test-ShipCi -Req $req -Ci $ci -Sha $sha
+    if (-not $v.ok) { return $v }
+    SayGate "ci evidence: $($v.reason)"
 
-  # C. a real instance built from this content booted and served. Sourced from
-  # the appliance workflow, not a hosted URL - see Test-ShipAppliance. The
-  # hosted form (Test-ShipStaging) is retained above and re-wired here in one
-  # line if Aurora ever ships from a live hosted environment again.
-  SayGate "appliance boot: querying $($req.applianceWorkflowFile) runs..."
-  $app = Get-ShipApplianceEvidence -RepoRoot $RepoRoot -Req $req -Sha $sha
-  $v = Test-ShipAppliance -Req $req -App $app -Sha $sha
-  if (-not $v.ok) { return $v }
-  SayGate "appliance boot: $($v.reason)"
+    # C. a real instance built from this content booted and served. Sourced from
+    # the appliance workflow, not a hosted URL - see Test-ShipAppliance. The
+    # hosted form (Test-ShipStaging) is retained above and re-wired here in one
+    # line if Aurora ever ships from a live hosted environment again.
+    SayGate "appliance boot: querying $($req.applianceWorkflowFile) runs..."
+    $app = Get-ShipApplianceEvidence -RepoRoot $RepoRoot -Req $req -Sha $sha
+    $v = Test-ShipAppliance -Req $req -App $app -Sha $sha
+    if (-not $v.ok) { return $v }
+    SayGate "appliance boot: $($v.reason)"
+  }
 
   # D. the clinical suites. The INVENTORY is drift-checked either way; whether
   # green RUNS are demanded is the committed clinicalSuitesGate value.
@@ -810,10 +992,22 @@ function Invoke-ShipGate {
   # is the last thing read before a password is typed and a hospital file is
   # produced, so it names what was proved and - when they are not gating -
   # says the clinical suites were not.
+  $proved = 'ci.yml green and a real appliance booted and served it'
+  $notVerified = @()
+  if ($localSource) {
+    $proved = 'ci.yml run green on this machine and the update package built from it booted and served'
+    $notVerified += "GitHub Actions (verificationSource = 'local')"
+    foreach ($x in @($req.localExcludedSteps)) { if ($null -ne $x) { $notVerified += "the step '$($x.step)'" } }
+  }
   if ($suitesGate) {
-    $final = New-ShipVerdict $true '' ("verified content - ci.yml green, a real appliance booted and served it, all $(@($req.deployedSuites).Count) suites green on it")
+    $proved = "$proved, all $(@($req.deployedSuites).Count) suites green on it"
   } else {
-    $final = New-ShipVerdict $true '' ("verified content - ci.yml green and a real appliance booted and served it. NOT VERIFIED: the $(@($req.deployedSuites).Count) clinical end-to-end suites were not run and are not part of this verdict.")
+    $notVerified += "the $(@($req.deployedSuites).Count) clinical end-to-end suites"
+  }
+  if ($notVerified.Count -gt 0) {
+    $final = New-ShipVerdict $true '' ("verified content - $proved. NOT VERIFIED: $($notVerified -join '; ') - not run, and not part of this verdict.")
+  } else {
+    $final = New-ShipVerdict $true '' ("verified content - $proved")
   }
   $final.sha = $sha
   return $final
