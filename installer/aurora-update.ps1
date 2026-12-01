@@ -719,7 +719,21 @@ try {
   # restore the old binary (server.prev carries the old aurora.env too). The failed
   # build's folder goes with its pause file; it saved nothing while it ran.
   if (Test-Path $serverPrev) {
-    Remove-Item -Recurse -Force $server -ErrorAction SilentlyContinue
+    # The failed build's folder must be GONE before the old one moves back.
+    # Move-Item onto a folder that still exists does not replace it - it NESTS the
+    # source inside it (server\server.prev), and the rollback used to carry on as
+    # if it had worked: the old build unreachable, the database restored for it,
+    # and then a start of whatever was left of the new build. Found 2026-12-01 in a
+    # local rehearsal, where one undeletable file was enough. A file still held by
+    # a process slow to exit is the realistic cause on a server, so retry; if the
+    # folder will not go, stop HERE, where the manual-recovery text below is true.
+    for ($try = 1; $try -le 10 -and (Test-Path $server); $try++) {
+      Remove-Item -Recurse -Force $server -ErrorAction SilentlyContinue
+      if (Test-Path $server) { Start-Sleep -Seconds 2 }
+    }
+    if (Test-Path $server) {
+      throw "the failed build's folder $server could not be removed (a file in it is still in use), so the old build was NOT moved back - it is still at $serverPrev"
+    }
     Move-Item $serverPrev $server
   }
   Remove-Item -Force (Join-Path $server $UpdateWritePauseFile) -ErrorAction SilentlyContinue

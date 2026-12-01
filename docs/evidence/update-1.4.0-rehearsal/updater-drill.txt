@@ -1,0 +1,64 @@
+﻿[aurora-update] updating the Aurora install at: <rehearsal>\install (resolved from an explicit -InstallDir (supervised override))
+[aurora-update] verifying the update package under <rehearsal>\pkg
+[aurora-update] package verified (83 files checksum-match)
+[aurora-update] installed 1.3.0 (migrationHead 20260822123805_AddWards) - package 1.4.0 (migrationHead 20261015232419_AddOrderNursingSchedule) - DB head 20260822123805_AddWards
+[aurora-update] update 1.3.0 -> 1.4.0 accepted (migrationWillRun=True)
+[aurora-update] config keys: all 10 expected key(s) present in aurora.env
+[aurora-update] this update changes the database - stopping AuroraServer BEFORE the restore point, so nothing saved afterwards can be lost (clinicians offline from now)...
+[shim] Stop-Service -> tree of pid 23816 stopped
+[aurora-update] taking a born-verified database backup as the restore point...
+[aurora-update]   BACKUP OK: aurora-20261201T173206Z.aurbk
+[aurora-update]     34 tables, 196 rows — restore-verified at creation (counts and digests taken from a scratch restore of this exact dump)
+[aurora-update]     encrypted 51945 bytes with key b6fda906 (AES-256-GCM)
+[aurora-update]     manifest: <rehearsal>\backups\aurora-20261201T173206Z.manifest.json
+[aurora-update] restore point = aurora-20261201T173206Z.aurbk
+[aurora-update] starting AuroraServer (applying any database updates)...
+[aurora-update] changes are paused on the new build until it is confirmed (reads keep working).
+[shim] Start-Service -> cmd pid 15412
+[aurora-update] DRILL: the new build 1.4.0 is up and changes are paused. Holding the validation window for 25s - try to save something now (it must be refused; reading must work).
+[aurora-update] DRILL: treating the update as failed - ROLLING BACK to 1.3.0 exactly as a failed health check would.
+[shim] Stop-Service -> tree of pid 15412 stopped
+[aurora-update] the update advanced the schema - restoring the pre-update database snapshot (aurora-20261201T173206Z.aurbk)...
+[aurora-update]   RESTORE COMPLETE: the live database was replaced with aurora-20261201T173206Z.aurbk — 34 tables, 196 rows, verified against the backup manifest.
+[aurora-update]     [PASS] decrypt: GCM authentication passed
+[aurora-update]     [PASS] pre-verify: the backup restores cleanly into a scratch copy and matches its manifest (196 rows) — safe to apply
+[aurora-update]     [PASS] recreate: live database 'aurora_drill' dropped and recreated empty — the restore carries the exact snapshot schema
+[aurora-update]     [PASS] tables: all 34 tables restored
+[aurora-update]     [PASS] counts: record counts match the manifest on every table (196 rows)
+[aurora-update]     [PASS] integrity: per-table content digests identical — restored content is byte-equal to the backup
+[aurora-update]     table                        source   restored  counts  integrity
+[aurora-update]     AdmissionSources                  0          0  MATCH   MATCH
+[aurora-update]     AdmissionTypes                    0          0  MATCH   MATCH
+[aurora-update]     AdtPatients                       0          0  MATCH   MATCH
+[aurora-update]     AiQueries                         0          0  MATCH   MATCH
+[aurora-update]     AssignmentRemovals                0          0  MATCH   MATCH
+[aurora-update]     Attachments                       0          0  MATCH   MATCH
+[aurora-update]     BackupEvents                      1          1  MATCH   MATCH
+[aurora-update]     Beds                             17         17  MATCH   MATCH
+[aurora-update]     CodeStatuses                      4          4  MATCH   MATCH
+[aurora-update]     Departments                       0          0  MATCH   MATCH
+[aurora-update]     Dispositions                      6          6  MATCH   MATCH
+[aurora-update]     Encounters                        0          0  MATCH   MATCH
+[aurora-update]     FormularyDrugs                   24         24  MATCH   MATCH
+[aurora-update]     Handoffs                          0          0  MATCH   MATCH
+[aurora-update]     HospitalIdentity                  0          0  MATCH   MATCH
+[aurora-update]     ImagingCatalog                    6          6  MATCH   MATCH
+[aurora-update]     ImagingStudies                    0          0  MATCH   MATCH
+[aurora-update]     InteractionRules                  6          6  MATCH   MATCH
+[aurora-update]     IsolationTypes                    5          5  MATCH   MATCH
+[aurora-update]     LabDraws                          0          0  MATCH   MATCH
+[aurora-update]     LabTests                          7          7  MATCH   MATCH
+[aurora-update]     NamedFrequencies                  9          9  MATCH   MATCH
+[aurora-update]     ObservationGroups                 8          8  MATCH   MATCH
+[aurora-update]     ObservationTypes                 54         54  MATCH   MATCH
+[aurora-update]     Observations                      0          0  MATCH   MATCH
+[aurora-update]     OrderSets                         4          4  MATCH   MATCH
+[aurora-update]     Orders                            0          0  MATCH   MATCH
+[aurora-update]     PatientAssignments                0          0  MATCH   MATCH
+[aurora-update]     Patients                          0          0  MATCH   MATCH
+[aurora-update]     Services                          0          0  MATCH   MATCH
+[aurora-update]     Shifts                            2          2  MATCH   MATCH
+[aurora-update]     Users                             3          3  MATCH   MATCH
+[aurora-update]     Wards                             2          2  MATCH   MATCH
+[aurora-update]     __EFMigrationsHistory            38         38  MATCH   MATCH
+[shim] Start-Service -> cmd pid 7596

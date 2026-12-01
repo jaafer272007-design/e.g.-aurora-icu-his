@@ -1,0 +1,19 @@
+﻿[aurora-update] updating the Aurora install at: <rehearsal>\install (resolved from an explicit -InstallDir (supervised override))
+[aurora-update] verifying the update package under <rehearsal>\pkg
+[aurora-update] package verified (83 files checksum-match)
+[aurora-update] installed 1.3.0 (migrationHead 20260822123805_AddWards) - package 1.4.0 (migrationHead 20261015232419_AddOrderNursingSchedule) - DB head 20260822123805_AddWards
+[aurora-update] update 1.3.0 -> 1.4.0 accepted (migrationWillRun=True)
+[aurora-update] config keys: all 10 expected key(s) present in aurora.env
+[aurora-update] this update changes the database - stopping AuroraServer BEFORE the restore point, so nothing saved afterwards can be lost (clinicians offline from now)...
+[shim] Stop-Service -> tree of pid 7596 stopped
+[aurora-update] taking a born-verified database backup as the restore point...
+[aurora-update]   BACKUP OK: aurora-20261201T173248Z.aurbk
+[aurora-update]     34 tables, 200 rows — restore-verified at creation (counts and digests taken from a scratch restore of this exact dump)
+[aurora-update]     encrypted 52070 bytes with key b6fda906 (AES-256-GCM)
+[aurora-update]     manifest: <rehearsal>\backups\aurora-20261201T173248Z.manifest.json
+[aurora-update] restore point = aurora-20261201T173248Z.aurbk
+[aurora-update] starting AuroraServer (applying any database updates)...
+[aurora-update] changes are paused on the new build until it is confirmed (reads keep working).
+[shim] Start-Service -> cmd pid 31572
+[aurora-update] changes are saved again.
+[aurora-update] UPDATE COMPLETE - Aurora is running version 1.4.0. The previous build is kept at <rehearsal>\install\server.prev until the next successful update.

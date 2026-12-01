@@ -6,8 +6,10 @@ verification on synthetic data; not yet merged or built): the receptionist and
 physiotherapist lock-out fixed; receptionist registration with no bed and
 doctor-or-nurse placement (bed, attending, diagnosis) from Admissions; release
 gate (a) BUILT — the update write pause plus a stop-before-backup for
-migration-bearing updates; AppVer 1.4.0. Gate (b), the failed-health rollback
-drill on a real install, is still OPEN — the record below. Prior (2026-10-16):
+migration-bearing updates; AppVer 1.4.0. The update was rehearsed locally with
+the real updater (drill and real update, 29/29), which found and fixed a
+pre-existing rollback defect. Gate (b), the same drill on a real install, is
+still OPEN — the record below. Prior (2026-10-16):
 THE TWO APPROVAL CORRECTIONS on
 draft PR #234 (Codex review of `72a7894`; same branch; source commits `8a0cadc`
 and `ff08a52`; pushed for review only — no merge, no installer, no hospital
@@ -217,8 +219,27 @@ below. This branch carries #234's nursing-orders batch plus:
 - Items 1–2 were checked through the API and the UI on a local
   production-mode test copy (ICU edition, real PostgreSQL), with the
   receptionist, nurse, doctor and physiotherapist accounts.
+- **The 1.3.0 → 1.4.0 update was rehearsed locally with the real
+  `aurora-update.ps1`** (`docs/evidence/update-1.4.0-rehearsal/`), using the
+  real 1.3.0 build from `2c92e91` and the real 1.4.0 package on PostgreSQL 18.
+  Only the service cmdlets were shimmed, because this machine has no
+  administrator rights. The result was 29/29:
+  - **The drill:** the new build served with the migration applied and
+    writes paused, refusing a save and a sign-in with 503 and writing
+    nothing. The updater exited 3, and the rollback restored the 1.3.0 build
+    and the pre-update database. The record saved before the update survived,
+    and nothing from the window existed.
+  - **The real update:** it then exited 0 and lifted the pause. The data
+    survived the migration, and saving worked.
+- **A pre-existing rollback defect was found and fixed by that rehearsal.**
+  If the failed build's folder could not be fully deleted, `Move-Item`
+  nested the old build inside it (`server\server.prev`), and the rollback
+  carried on as if it had worked. The updater now retries the delete, and if
+  the folder stays, it stops on the manual-recovery path with the old build
+  untouched at `server.prev`.
 
-**NOT DONE — release gate (b) stays OPEN.** The failed-health rollback drill
+**NOT DONE — release gate (b) stays OPEN.** The local rehearsal above did not
+exercise the Windows Service Control Manager or the wizard. The failed-health rollback drill
 must run on a real Windows install (service stop/swap/start, the DB snapshot
 restored), migration-bearing, with MAR facts, nursing completions and I&O
 present, and with writes attempted during the validation window. No machine
