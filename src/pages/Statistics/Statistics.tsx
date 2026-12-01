@@ -10,7 +10,7 @@ import {
 } from '../../lib/api'
 import { computeStatistics, type StatisticsModel, type TrendPoint } from '../../lib/statistics'
 import { clockZone } from '../../lib/time'
-import { getSession, initialsOf, profileOf } from '../../lib/session'
+import { getSession, initialsOf, profileOf, sessionMay } from '../../lib/session'
 
 /** Statistics — the ICU Analytics Dashboard (docs/design/
  *  statistics-dashboard-design.md). Closes the first of the three dead nav
@@ -82,12 +82,17 @@ export function Statistics() {
         const open = encounters.filter(e => e.status === 'open')
         /* per-patient canonical reads for the unit aggregates — parallel;
            a failed source resolves null so that patient is EXCLUDED from
-           that metric's computable denominator (never counted as zero) */
+           that metric's computable denominator (never counted as zero).
+           A source the ROLE may not read is not requested at all — it is
+           null by the same rule (a refused read would raise the app-wide
+           access refusal before any .catch could absorb it). */
+        const mayLabs = sessionMay('results.view')
+        const mayOrders = sessionMay('orders.view')
         const patients = await Promise.all(open.map(async e => {
           const [labs, observations, orders] = await Promise.all([
-            getLabDraws(e.patientId).catch(() => null),
+            mayLabs ? getLabDraws(e.patientId).catch(() => null) : Promise.resolve(null),
             getObservations(e.patientId, e.encounterId).catch(() => null),
-            getPatientOrders(e.patientId).catch(() => null),
+            mayOrders ? getPatientOrders(e.patientId).catch(() => null) : Promise.resolve(null),
           ])
           return { patientId: e.patientId, encounter: e, labs, observations, orders }
         }))

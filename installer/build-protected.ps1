@@ -147,6 +147,9 @@ Say "version gate: $($gate.reason)"
 # before the password is typed, before the 20-60 min compile. There is no
 # skip switch; the UNPROTECTED smoke build (build.ps1) is the dev/test
 # packaging mode and is structurally non-shippable by filename.
+# Where the CI evidence comes from is the committed verificationSource in
+# scripts\ship-requirements.json ('local' since 2026-12-01: run
+# python scripts\verify-local.py on the commit first) - never a parameter.
 # See installer\ship-gate.ps1 and scripts\ship-requirements.json.
 . (Join-Path $here 'ship-gate.ps1')
 $shipVerdict = Invoke-ShipGate -RepoRoot (Split-Path -Parent $here) `

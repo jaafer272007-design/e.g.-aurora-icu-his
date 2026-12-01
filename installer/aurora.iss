@@ -18,7 +18,12 @@
 ; origin/main change - hence here, not on the build machine. Minor, per 03's
 ; release routine: this setup ships every feature since 1.0.0 plus the
 ; Visual C++ runtime prerequisite fix.
-#define AppVer  "1.3.0"
+; 1.4.0 (2026-12-01): the update for hospitals on setup 1.3.0 (the updater
+; refuses a package that is not newer than what is installed). Minor: the
+; nursing orders / nurse chart batch (#234, migration AddOrderNursingSchedule),
+; the receptionist / physiotherapist access fixes, reception registration with
+; doctor-or-nurse bed placement, and the update write pause (release gate (a)).
+#define AppVer  "1.4.0"
 #define Publisher "Aurora HIS"
 
 [Setup]

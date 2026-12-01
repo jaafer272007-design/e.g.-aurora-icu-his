@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { getEncounters, getLabDraws, getObservations, getPatientOrders } from '../lib/api'
 import { computeNews2, computeSofa, type News2Computation, type SofaComputation } from '../lib/scoring'
 import { deriveSeverity, type DerivedSeverity } from '../lib/scoring/display'
+import { sessionMay } from '../lib/session'
 import type { Observation } from '../lib/api/types'
 
 export type ScoreState = 'loading' | 'ready' | 'unavailable'
@@ -15,6 +16,12 @@ export interface PatientScores {
   /** the raw FULL-CHART observations behind NEWS2 — reused for the
    *  latest-observations projection so one fetch feeds both */
   observations: Observation[] | null
+  /** true when the signed-in role may not read SOFA's inputs (lab results
+   *  AND orders — Physiotherapist/Dietitian lack orders, the office
+   *  Administrator lacks both): SOFA is then NOT computed (`sofa` null) —
+   *  never computed from the half the role can see, which would understate
+   *  it — and the card says why instead of "unavailable" */
+  sofaRestricted: boolean
   /** epoch ms these scores were COMPUTED — null while loading or when the
    *  observation domain was unreachable. Surfaced by <DataAge> because the
    *  screens around it now poll their LIST reads while scores still do not
@@ -25,7 +32,7 @@ export interface PatientScores {
 }
 
 const EMPTY = (state: ScoreState): PatientScores =>
-  ({ state, news2: null, sofa: null, severity: 'unscored', observations: null, fetchedAt: null })
+  ({ state, news2: null, sofa: null, severity: 'unscored', observations: null, fetchedAt: null, sofaRestricted: false })
 
 /* ONE fetch+compute path for every score-derived surface (score cards,
    observation tiles, digital twin, severity dots). The inputs preserve
@@ -39,44 +46,98 @@ const EMPTY = (state: ScoreState): PatientScores =>
    consumer shows its honest unavailable/neutral state (nothing is
    fabricated; the no-reassuring-default rule). */
 export async function fetchPatientScores(patientId: string): Promise<Omit<PatientScores, 'state' | 'fetchedAt'> | null> {
+  /* ROLE-SCOPED READS (the restricted-role lock-out fix): SOFA's lab and
+     order inputs are read ONLY by a role that may read both. Asking anyway
+     drew a 403 that, in production, replaced the whole app with the access
+     refusal — on the bed board (one fetch per bed) and the chart alike. */
+  const sofaReadable = sessionMay('results.view') && sessionMay('orders.view')
   const encs = await getEncounters({ patientId, status: 'open' }).catch(() => [])
   const enc = encs[0]
   const [labs, obsAll, obsEnc, orders] = await Promise.all([
-    getLabDraws(patientId),
+    sofaReadable ? getLabDraws(patientId) : Promise.resolve(null),
     getObservations(patientId),
-    enc ? getObservations(patientId, enc.encounterId) : Promise.resolve(null),
-    getPatientOrders(patientId),
+    sofaReadable && enc ? getObservations(patientId, enc.encounterId) : Promise.resolve(null),
+    sofaReadable ? getPatientOrders(patientId) : Promise.resolve(null),
   ])
-  if (obsAll === null || (enc && obsEnc === null)) return null
+  if (obsAll === null || (sofaReadable && enc && obsEnc === null)) return null
   const now = new Date()
   const news2 = computeNews2({ observations: obsAll, now })
-  const sofa = computeSofa({
-    labs,
-    observations: enc ? obsEnc! : obsAll,
-    orders,
-    weightKg: enc?.weightKg ?? null,
-    now,
-  })
-  return { news2, sofa, severity: deriveSeverity(news2, sofa), observations: obsAll }
+  const sofa = sofaReadable
+    ? computeSofa({
+      labs: labs!,
+      observations: enc ? obsEnc! : obsAll,
+      orders: orders!,
+      weightKg: enc?.weightKg ?? null,
+      now,
+    })
+    : null
+  const derived = deriveSeverity(news2, sofa)
+  /* a role that cannot see SOFA is never shown green: a low NEWS2 cannot
+     rule out organ failure SOFA would have flagged (the no-reassuring-
+     default rule — partial data may refuse reassurance, never grant it).
+     Danger NEWS2 itself shows (high / medium) still surfaces. */
+  const severity = !sofaReadable && derived === 'stable' ? 'unscored' : derived
+  return { news2, sofa, severity, observations: obsAll, sofaRestricted: !sofaReadable }
 }
 
 /** scores for ONE patient — recomputes on patientId change (opening the
  *  patient re-reads the chart; a live charting refresh is a later
- *  refinement, unchanged from the retired useNews2) */
+ *  refinement, unchanged from the retired useNews2). '' = no patient: no
+ *  read, the neutral loading state.
+ *
+ *  PATIENT-KEYED (ICU update 2026-10-15): the result is held WITH the
+ *  patientId it was computed for, so the render that switches patients
+ *  already returns the loading state — the previous patient's scores and
+ *  observations are never shown under the new patient for even one
+ *  render, and a late result for the old patient is discarded (stale). */
 export function usePatientScores(patientId: string): PatientScores {
-  const [scores, setScores] = useState<PatientScores>(EMPTY('loading'))
+  const [held, setHeld] = useState<{ key: string; scores: PatientScores }>({ key: '', scores: EMPTY('loading') })
 
   useEffect(() => {
     let stale = false
-    setScores(EMPTY('loading'))
+    setHeld({ key: patientId, scores: EMPTY('loading') })
     if (!patientId) return
     fetchPatientScores(patientId)
-      .then(r => { if (!stale) setScores(r ? { state: 'ready', fetchedAt: Date.now(), ...r } : EMPTY('unavailable')) })
-      .catch(() => { if (!stale) setScores(EMPTY('unavailable')) })
+      .then(r => { if (!stale) setHeld({ key: patientId, scores: r ? { state: 'ready', fetchedAt: Date.now(), ...r } : EMPTY('unavailable') }) })
+      .catch(() => { if (!stale) setHeld({ key: patientId, scores: EMPTY('unavailable') }) })
     return () => { stale = true }
   }, [patientId])
 
-  return scores
+  return held.key === patientId ? held.scores : EMPTY('loading')
+}
+
+/** What a chart that does NOT show scores needs: the patient's full-chart
+ *  observations only. */
+export interface PatientObservations {
+  state: ScoreState
+  /** the same full-chart read the score path projects the latest
+   *  observations from — null while loading or when unreachable */
+  observations: Observation[] | null
+  fetchedAt: number | null
+}
+
+/** the chart's observations WITHOUT scores — the NURSE's patient chart
+ *  hides SOFA and NEWS2 (owner's decision, 2026-10-15), so it reads exactly
+ *  the full chart the latest-observations card projects from (the read
+ *  NEWS2 consumes) and nothing else: no labs / orders / encounter fan-out,
+ *  no score computed that nothing would show. Score formulas and every
+ *  other consumer are untouched. Same patient keying as usePatientScores;
+ *  '' = no read. */
+export function usePatientObservations(patientId: string): PatientObservations {
+  const none = (state: ScoreState): PatientObservations => ({ state, observations: null, fetchedAt: null })
+  const [held, setHeld] = useState<{ key: string; obs: PatientObservations }>({ key: '', obs: none('loading') })
+
+  useEffect(() => {
+    let stale = false
+    setHeld({ key: patientId, obs: none('loading') })
+    if (!patientId) return
+    getObservations(patientId)
+      .then(o => { if (!stale) setHeld({ key: patientId, obs: o ? { state: 'ready', observations: o, fetchedAt: Date.now() } : none('unavailable') }) })
+      .catch(() => { if (!stale) setHeld({ key: patientId, obs: none('unavailable') }) })
+    return () => { stale = true }
+  }, [patientId])
+
+  return held.key === patientId ? held.obs : none('loading')
 }
 
 /** What a board knows about its severity map: the scores themselves, plus

@@ -90,7 +90,7 @@ static class Rbac
         ["Doctor"] = ["patients.view", "orders.view", "orders.create", "orders.sign",
             "orders.modify", "orders.discontinue", "results.view", "results.acknowledge",
             "results.document", "notes.document", "ai.view", "adt.admit", "admissions.create", "adt.discharge",
-            "observations.record", "patients.measure", "codestatus.set",
+            "observations.record", "patients.measure", "codestatus.set", "beds.assign",
             "attachments.view", "attachments.add"],
         /* SeniorDoctor (Stage 11 F4): Doctor's SUPERSET — everything a
            doctor may do, plus the Consultant-tier observation authorities:
@@ -155,7 +155,7 @@ static class Rbac
             "notes.document", "ai.view", "adt.admit", "admissions.create", "adt.discharge", "observations.record",
             "observations.correct", "observations.configure", "patients.measure",
             "assignments.manage", "codestatus.set", "codestatus.manage", "imagingcatalog.manage",
-            "beds.manage", "dispositions.manage", "isolation.manage", "shifts.manage",
+            "beds.manage", "beds.assign", "dispositions.manage", "isolation.manage", "shifts.manage",
             "attachments.view", "attachments.add"],
         /* beds.assign (Ward design §6 — Ward PR A1): giving a bed to an
            ALREADY-ADMITTED, bedless patient — the awaiting-bed worklist's
@@ -170,10 +170,18 @@ static class Rbac
              bed-names-cost-adt.admit check is untouched.
            Held by the office Administrator (the receptionist works the
            awaiting-bed list) AND Nurse (the ward nurse beds the patient) —
-           the design's stated pair. Doctor/SeniorDoctor deliberately do
-           NOT receive it: they admit into beds via adt.admit; the
-           placement-of-the-bedless authority is the desk's and the
-           ward's. */
+           the design's stated pair.
+           OWNER'S DECISION, 2026-12-01 (ICU registration flow): Doctor and
+           SeniorDoctor NOW HOLD IT TOO. On the ICU edition the receptionist
+           registers a patient WITHOUT a bed, and "the bed and the diagnosis
+           can be done by the doctor or the nurse" — so the doctor gains
+           placement of the bedless alongside the nurse. adt.admit is
+           unchanged and still the only way to admit STRAIGHT INTO a bed;
+           this atom still only beds an episode that is already open.
+           Recording the diagnosis/attending WITH the placement is a
+           clinical write and costs observations.record on top (doctor or
+           nurse — see /assign-bed); the office Administrator keeps
+           bed-only placement for the full-edition ward list, unchanged. */
         ["Nurse"] = ["patients.view", "orders.view", "orders.implement", "meds.administer",
             "notes.document", "handoff.document", "results.view", "results.document", "ai.view", "adt.transfer",
             "beds.assign", "observations.record", "patients.measure", "attachments.view", "attachments.add"],

@@ -869,7 +869,9 @@ jobs:
 
           # ---- WARD A1 — BED ASSIGNMENT (POST /adt/encounters/{id}/assign-bed)
           # The ward design §3.1 path: its OWN route, its OWN atom
-          # (beds.assign — office Administrator + Nurse, NOT doctors), its OWN
+          # (beds.assign — office Administrator + Nurse, and since the owner's
+          # 2026-12-01 decision Doctor/SeniorDoctor too; a diagnosis or
+          # attending WITH the bed costs observations.record), its OWN
           # action string ("bed assigned"), an audit detail that names a
           # DESTINATION ONLY, and the partition with transfer: bedless →
           # assignment, bedded → transfer, enforced from both sides. Every
@@ -922,12 +924,20 @@ jobs:
             || die "the 409 was NOT the closed refusal: $(echo "$out" | head -1)"
           [ "$(PSQL "select \"BedId\" from \"Encounters\" where \"EncounterId\" = '$WCLOSED'")" = "" ] || die "the closed encounter GAINED a bed"
           echo "  ok   closed encounter -> 409 with the right message, nothing written"
-          # doctors do NOT gain placement authority (the atom is the desk's
-          # and the ward's — Consultant reaches the RBAC line and stops)
-          rc=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DOC" -H 'Content-Type: application/json' \
-            -d "{\"bedId\":\"$A1FREE\"}" "$API/api/icu/adt/encounters/$ENCID/assign-bed")
-          [ "$rc" = "403" ] || die "Consultant assign -> HTTP $rc, expected 403 — doctors must not gain beds.assign"
-          echo "  ok   Consultant assign -> 403 (no new placement authority for doctors)"
+          # the office Administrator places BED-ONLY. Supplying a diagnosis
+          # with the bed is a CLINICAL write — observations.record, the
+          # doctor or the nurse (owner's decision, 2026-12-01) — so the desk
+          # is refused at the RBAC line with NOTHING written: no bed, no
+          # diagnosis, no audit event. (Doctors now HOLD beds.assign — the
+          # doctor direction is its own leg below, on its own bed.)
+          wa_dx=$(PSQL "select \"Diagnosis\" from \"Encounters\" where \"EncounterId\" = '$ENCID'")
+          out=$(curl -s -w '\n%{http_code}' -X POST -H "Authorization: Bearer $OFF" -H 'Content-Type: application/json' \
+            -d "{\"bedId\":\"$A1FREE\",\"diagnosis\":\"CI clerk diagnosis\"}" "$API/api/icu/adt/encounters/$ENCID/assign-bed")
+          [ "$(echo "$out" | tail -1)" = "403" ] || die "office Administrator assign WITH a diagnosis -> HTTP $(echo "$out" | tail -1), expected 403: $(echo "$out" | head -1)"
+          [ "$(PSQL "select \"BedId\" from \"Encounters\" where \"EncounterId\" = '$ENCID'")" = "" ] || die "the refused clinical placement assigned a bed"
+          [ "$(PSQL "select \"Diagnosis\" from \"Encounters\" where \"EncounterId\" = '$ENCID'")" = "$wa_dx" ] || die "the refused clinical placement wrote a diagnosis"
+          [ "$(PSQL "select \"EventsJson\" from \"Encounters\" where \"EncounterId\" = '$ENCID'")" = "$wa_ev" ] || die "the refused clinical placement WROTE to the audit"
+          echo "  ok   office Administrator assign WITH a diagnosis -> 403, nothing written (the diagnosis is the doctor's or the nurse's)"
           # THE VALID ASSIGNMENT — office Administrator direction. Audit: the
           # assignment's OWN action string, and a detail naming the
           # DESTINATION ONLY — an assignment has no source bed, so the "→"
@@ -989,6 +999,31 @@ jobs:
             [ "$rc" = "403" ] || die "$actor bed-named admission -> HTTP $rc, expected 403 — beds.assign must not unlock admitting into a bed"
           done
           echo "  ok   neither the office Administrator nor the Nurse can admit INTO a bed (403 both — beds.assign is not adt.admit)"
+          # THE DOCTOR DIRECTION (owner's decision, 2026-12-01 — the ICU
+          # registration flow): the receptionist registers bedless, and the
+          # doctor OR the nurse places the patient and records the diagnosis
+          # and attending in the same act. Doctors now hold beds.assign.
+          # FINITE SEEDED RESOURCES (03): this leg brings its OWN bed (created
+          # via beds.manage, the CI-A1-RET precedent) so it consumes no seeded
+          # free bed a later leg depends on.
+          out=$(curl -s -w '\n%{http_code}' -X POST -H "Authorization: Bearer $OFF" -H 'Content-Type: application/json' \
+            -d '{"bedId":"CI-A1-DOC","area":"Pod A","seq":9002}' "$API/api/icu/adt/beds")
+          [ "$(echo "$out" | tail -1)" = "200" ] || die "creating CI-A1-DOC -> HTTP $(echo "$out" | tail -1): $(echo "$out" | head -1)"
+          out=$(curl -s -w '\n%{http_code}' -X POST -H "Authorization: Bearer $OFF" -H 'Content-Type: application/json' \
+            -d '{"nameFirst":"Ward","nameSecond":"A1","nameFamily":"DoctorPlace","sex":"M","allergies":"None","dateOfBirth":"1979-07-07"}' \
+            "$API/api/icu/adt/admissions")
+          [ "$(echo "$out" | tail -1)" = "200" ] || die "the doctor-direction registration -> HTTP $(echo "$out" | tail -1): $(echo "$out" | head -1)"
+          WDOC=$(echo "$out" | head -1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["encounter"]["encounterId"])')
+          out=$(curl -s -w '\n%{http_code}' -X POST -H "Authorization: Bearer $DOC" -H 'Content-Type: application/json' \
+            -d '{"bedId":"CI-A1-DOC","diagnosis":"CI placement diagnosis","attending":"CI Attending"}' \
+            "$API/api/icu/adt/encounters/$WDOC/assign-bed")
+          [ "$(echo "$out" | tail -1)" = "200" ] || die "Consultant placement WITH diagnosis -> HTTP $(echo "$out" | tail -1): $(echo "$out" | head -1)"
+          [ "$(PSQL "select \"BedId\" from \"Encounters\" where \"EncounterId\" = '$WDOC'")" = "CI-A1-DOC" ] || die "the doctor placement did not store the bed"
+          [ "$(PSQL "select \"Diagnosis\" from \"Encounters\" where \"EncounterId\" = '$WDOC'")" = "CI placement diagnosis" ] || die "the doctor placement did not store the diagnosis"
+          [ "$(PSQL "select \"Attending\" from \"Encounters\" where \"EncounterId\" = '$WDOC'")" = "CI Attending" ] || die "the doctor placement did not store the attending"
+          wd_det=$(PSQL "select \"EventsJson\"::json->-1->>'detail' from \"Encounters\" where \"EncounterId\" = '$WDOC'")
+          [ "$wd_det" = "to CI-A1-DOC · diagnosis recorded · attending CI Attending" ] || die "doctor placement audit detail is [$wd_det]"
+          echo "  ok   Consultant placed a registered patient into CI-A1-DOC WITH diagnosis + attending -> 200; stored and audited in one event"
 
           # ==== WARD B (ward.md Amendment A1, the owner's ruling) ============
           # Area promoted to the governed Wards vocabulary; the bed edit path;
@@ -1138,6 +1173,47 @@ jobs:
           case "$det2" in *Pod*|*ward*|*Ward*) die "the transfer audit STORED ward text: [$det2]";; esac
           echo "  ok   cross-ward move: the beds' wards derive DIFFERENT = ward-to-ward, from the ACTUAL beds; audit stays bed-ids-only '$det2'"
           echo "  ok   encounter schema carries NO ward column · a caller cannot claim a transition (binding 400) — derived stays derived"
+          # ---- UPDATE WRITE PAUSE (release gate (a), 2026-12-01) -------------
+          # aurora-update.ps1 writes update-validation.pause beside the NEW build's
+          # exe before starting it and deletes it once /healthz confirms the build.
+          # While it is there every database-changing /api request must be refused
+          # with NOTHING written (a rollback would discard it); reads keep working;
+          # an expired or unreadable file must not hold writes beyond its bound.
+          echo "UPDATE WRITE PAUSE:"
+          PAUSE="$(dirname "$DLL")/update-validation.pause"
+          trap 'rm -f "$PAUSE"; kill $SRV 2>/dev/null || true' EXIT
+          wp_paused() { curl -s "$API/healthz" | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("writesPaused")).lower())'; }
+          [ "$(wp_paused)" = "false" ] || die "healthz does not report writesPaused=false with no pause file"
+          wp_beds=$(PSQL "select count(*) from \"Beds\"")
+          printf '{"until":"%s","package":"ci"}' "$(date -u -d '+10 minutes' '+%Y-%m-%dT%H:%M:%SZ')" > "$PAUSE"
+          [ "$(wp_paused)" = "true" ] || die "healthz does not report writesPaused=true while the pause file is present"
+          out=$(curl -s -D /tmp/wp-h.txt -w '\n%{http_code}' -X POST -H "Authorization: Bearer $OFF" -H 'Content-Type: application/json' \
+            -d '{"bedId":"CI-WP-1","area":"Pod A","seq":9201}' "$API/api/icu/adt/beds")
+          [ "$(echo "$out" | tail -1)" = "503" ] || die "a write during the pause -> HTTP $(echo "$out" | tail -1), expected 503: $(echo "$out" | head -1)"
+          echo "$out" | head -1 | grep -q "finishing an update" || die "the 503 does not say an update is being finished: $(echo "$out" | head -1)"
+          grep -qi '^retry-after:' /tmp/wp-h.txt || die "the 503 carries no Retry-After"
+          [ "$(PSQL "select count(*) from \"Beds\"")" = "$wp_beds" ] || die "the paused write WROTE a bed"
+          rc=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $OFF" -H 'Content-Type: application/json' -d '{"area":"Pod A"}' "$API/api/icu/adt/beds/CI-WB-1")
+          [ "$rc" = "503" ] || die "a PUT during the pause -> HTTP $rc, expected 503"
+          rc=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/auth/login" -H 'Content-Type: application/json' -d '{"username":"nobody","password":"nothing"}')
+          [ "$rc" = "503" ] || die "login during the pause -> HTTP $rc, expected 503 (the pause sits BEFORE authentication)"
+          rc=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $OFF" "$API/api/icu/adt/beds")
+          [ "$rc" = "200" ] || die "a READ during the pause -> HTTP $rc, expected 200"
+          echo "  ok   paused: POST/PUT/login 503 with the update message + Retry-After · nothing written · reads 200 · healthz says so"
+          printf '{"until":"%s","package":"ci"}' "$(date -u -d '-1 minute' '+%Y-%m-%dT%H:%M:%SZ')" > "$PAUSE"
+          [ "$(wp_paused)" = "false" ] || die "an EXPIRED pause file still pauses writes — a dead updater would stop documentation"
+          printf 'not json' > "$PAUSE"
+          [ "$(wp_paused)" = "true" ] || die "an unreadable pause file (just written) did not pause — it must hold for its bounded fallback"
+          touch -d '-20 minutes' "$PAUSE"
+          [ "$(wp_paused)" = "false" ] || die "an unreadable pause file older than the 15-minute fallback still pauses"
+          echo "  ok   expired until -> not paused · unreadable file pauses, but only for 15 minutes after it was written"
+          rm -f "$PAUSE"
+          [ "$(wp_paused)" = "false" ] || die "deleting the pause file did not lift the pause"
+          rc=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $OFF" -H 'Content-Type: application/json' \
+            -d '{"bedId":"CI-WP-1","area":"Pod A","seq":9201}' "$API/api/icu/adt/beds")
+          [ "$rc" = "200" ] || die "the same write after the pause lifted -> HTTP $rc, expected 200"
+          [ "$(PSQL "select count(*) from \"Beds\"")" = "$((wp_beds + 1))" ] || die "the write after the pause did not store"
+          echo "  ok   deleting the file (the updater's success path) lifts the pause on the very next request"
 
   # installer-powershell — the Windows PowerShell 5.1 gate.
   #

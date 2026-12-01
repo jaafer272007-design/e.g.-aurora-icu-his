@@ -278,7 +278,7 @@ JobTitle → PermissionProfile:
 PermissionProfile → Permissions (and Dashboard landing view):
 | Profile | Permissions | Landing |
 |---|---|---|
-| Doctor               | patients.view, orders.view, orders.create, orders.sign, orders.modify, orders.discontinue, results.view, results.acknowledge, results.document, notes.document, ai.view, adt.admit, admissions.create, adt.discharge, observations.record, patients.measure, codestatus.set, attachments.view, attachments.add | /workspace |
+| Doctor               | patients.view, orders.view, orders.create, orders.sign, orders.modify, orders.discontinue, results.view, results.acknowledge, results.document, notes.document, ai.view, adt.admit, admissions.create, adt.discharge, observations.record, patients.measure, codestatus.set, beds.assign, attachments.view, attachments.add | /workspace |
 | SeniorDoctor         | everything Doctor has + results.correct, labcatalog.manage, ordersets.manage, observations.correct, observations.configure, assignments.manage, codestatus.manage, imagingcatalog.manage, beds.manage, dispositions.manage, isolation.manage, shifts.manage. HARD CONSTRAINT: the Consultant-tier authorities NEVER sit on the office Administrator profile | /workspace |
 | Nurse                | patients.view, orders.view, orders.implement, meds.administer, notes.document, handoff.document, results.view, results.document, ai.view, adt.transfer, beds.assign, observations.record, patients.measure, attachments.view, attachments.add | /nurse |
 | Administrator        | admin.view, patients.view, identity.correct, hospital.configure, beds.manage, beds.assign, admissions.create, backup.status.view *(office profile: NO clinical panes — no orders/results/ai/attachments; users.manage moved to SystemAdministrator)* | /admin |
@@ -376,6 +376,23 @@ without the atom (Doctor/SeniorDoctor included) get the explicit Access
 Restricted state. Delivered with A2's bedless-reader fixes and ward.md
 A7's two scope corrections (the PatientHistory scope statement and both
 AI prompts re-scoped from ICU to the hospital).]*
+
+*[Amendment, 2026-12-01 (owner's decision) — bed placement and the
+diagnosis belong to the doctor OR the nurse. SUPERSEDES "Doctor/SeniorDoctor
+deliberately do not receive it" in the 2026-08-22 amendment above:
+`beds.assign` is now held by Doctor and SeniorDoctor as well as Nurse and the
+office Administrator. On the ICU edition the receptionist (office
+Administrator profile) registers a patient's personal details with NO bed
+(`admissions.create`); a doctor or nurse then places the patient from the
+Admissions screen's "Waiting for a bed" list, recording the bed, the
+attending and the diagnosis in one `POST /assign-bed`. That endpoint now
+accepts optional `diagnosis` and `attending`; sending either additionally
+costs `observations.record` (Doctor, SeniorDoctor, Nurse — never the office
+profile), refused 403 with nothing written, and a stored change is audited in
+the "bed assigned" detail with the prior value named. `GET
+/adt/attendings` is readable with `adt.admit` OR `observations.record`, so the
+nurse can pick the attending. `adt.admit` is unchanged: naming a bed at
+admission still costs it and still requires the diagnosis and attending.]*
 
 *[Attributed addition, 2026-09-06 (owner's decision — the ICU-only build):
 **editions.** The hospital `AuroraSetup.exe` ships **only the ICU**. The

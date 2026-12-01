@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import './Alerts.css'
 import { DataAge } from '../../components/DataAge'
@@ -58,11 +58,19 @@ export function Alerts() {
   const session = getSession()!
   const { toast, showToast } = useToast()
   const canAck = hasPermission(session.jobTitle, 'results.acknowledge')
+  /* the pending-signature group reads orders, which not every results.view
+     role holds (Physiotherapist/Dietitian). Such a role neither ASKS for
+     them (a refused read raises the app-wide access refusal) nor sees the
+     group — an empty "None" there would claim nothing is pending. */
+  const canSeeOrders = hasPermission(session.jobTitle, 'orders.view')
   const [state, setState] = useState<LoadState>('loading')
-  const [groups, setGroups] = useState<AttentionGroup[] | null>(null)
+  const [allGroups, setGroups] = useState<AttentionGroup[] | null>(null)
+  const groups = useMemo(
+    () => allGroups && (canSeeOrders ? allGroups : allGroups.filter(g => g.key !== 'pending-orders')),
+    [allGroups, canSeeOrders])
 
   const load = useCallback(() => {
-    Promise.all([getResultInbox(), getPendingOrders(), getEncounters({ status: 'open' })])
+    Promise.all([getResultInbox(), canSeeOrders ? getPendingOrders() : Promise.resolve([]), getEncounters({ status: 'open' })])
       .then(async ([inbox, pendingOrders, open]) => {
         const bundles = await Promise.all(open.map(async e => {
           const [observations, imaging] = await Promise.all([
@@ -75,7 +83,7 @@ export function Alerts() {
         setState('ready')
       })
       .catch(() => setState('unavailable'))
-  }, [])
+  }, [canSeeOrders])
   /* LIVE (step 2): the attention board re-reads on the shared poll tick —
      a result acknowledged or an order signed elsewhere must leave this
      list without a manual reload. */

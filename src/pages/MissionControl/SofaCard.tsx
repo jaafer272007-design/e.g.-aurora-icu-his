@@ -53,7 +53,13 @@ function ComponentRow({ c }: { c: ScoredComponent }) {
    this card used to fetch itself — labs, encounter-scoped observations,
    orders, encounter weight) — the same object the digital twin derives
    its organ statuses from, so the card and the twin can never disagree. */
-export function SofaCard({ state, sofa }: { state: ScoreState; sofa: SofaComputation | null }) {
+export function SofaCard({ state, sofa, restricted = false }: {
+  state: ScoreState
+  sofa: SofaComputation | null
+  /** the role may not read SOFA's inputs (lab results + orders) — say so,
+   *  rather than "unavailable", which reads as an outage */
+  restricted?: boolean
+}) {
   const [view, setView] = useState<'worst' | 'latest'>('worst')
 
   const result = sofa ? (view === 'worst' ? sofa.worst : sofa.latest) : null
@@ -69,6 +75,9 @@ export function SofaCard({ state, sofa }: { state: ScoreState; sofa: SofaComputa
       {state === 'loading' && <div className="sofaempty" aria-busy="true">Computing…</div>}
       {state === 'unavailable' && (
         <div className="sofaempty">Score unavailable — the observation data source is not reachable in this session.</div>
+      )}
+      {state === 'ready' && restricted && (
+        <div className="sofaempty">Not shown for your role — SOFA is computed from lab results and medication orders, which your role does not open.</div>
       )}
 
       {state === 'ready' && result && (

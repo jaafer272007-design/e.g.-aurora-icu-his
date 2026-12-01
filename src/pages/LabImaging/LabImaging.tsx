@@ -14,7 +14,7 @@ import {
   getRosterPatient, getPatientOrders, getPatients, getResultInbox, unacknowledgeImaging, unacknowledgeLab,
 } from '../../lib/api'
 import { defaultPatientId, useRememberPatient } from '../../lib/patientContext'
-import { getSession, hasPermission, initialsOf, profileOf } from '../../lib/session'
+import { getSession, hasPermission, initialsOf, profileOf, sessionMay } from '../../lib/session'
 import type {
   CorrectImagingDraft, ImagingStudy, LabDraw, Order, Patient, PatientSummary, ResultInboxItem,
 } from '../../lib/api/types'
@@ -67,7 +67,11 @@ export function LabImaging() {
     if (patientId) {
       getLabDraws(patientId).then(setDraws)
       getImagingStudies(patientId).then(setStudies)
-      getPatientOrders(patientId).then(setOrders).catch(() => setOrders(null))
+      /* pending-imaging derivation only — and orders.view is not held by
+         every results.view role (Physiotherapist/Dietitian): not asked for
+         at all then, since a refused read raises the app-wide refusal */
+      if (sessionMay('orders.view')) getPatientOrders(patientId).then(setOrders).catch(() => setOrders(null))
+      else setOrders(null)
     }
     getResultInbox().then(setInbox)
   }, [patientId])

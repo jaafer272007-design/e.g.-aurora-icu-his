@@ -4,7 +4,7 @@ import './print.css'
 import { NotFoundCard } from '../../components/NotFoundCard'
 import { getSession } from '../../lib/session'
 import { PrintLayout } from './PrintLayout'
-import { templateById } from './registry'
+import { mayPrint, templateById } from './registry'
 import type { PrintContext } from './types'
 import { clockZone, localStamp } from '../../lib/time'
 import { defaultFormat, formatClasses, formatCss, type PrintFormat } from './format'
@@ -17,7 +17,12 @@ export function PrintDocument() {
   const { templateId, patientId } = useParams()
   const [params] = useSearchParams()
   const navigate = useNavigate()
-  const template = templateById(templateId)
+  const found = templateById(templateId)
+  /* a document whose data the role may not read is never LOADED (a refused
+     read raises the app-wide access refusal) — it renders the plain
+     not-available note below instead (a typed/bookmarked URL) */
+  const permitted = !found || mayPrint(found)
+  const template = permitted ? found : undefined
   const session = getSession()
 
   const [state, setState] = useState<{ context: PrintContext } | null | 'loading'>('loading')
@@ -53,6 +58,18 @@ export function PrintDocument() {
     }
   }, [template, patientId])
 
+  if (!permitted) {
+    return (
+      <div className="print-screen">
+        <div className="print-toolbar">
+          <button className="pt-btn" onClick={() => navigate('/print')}>← Print Center</button>
+        </div>
+        <p className="print-loading" role="alert">
+          {found!.title} is not available to your role — it prints orders or results your role does not open.
+        </p>
+      </div>
+    )
+  }
   /* unknown template id or unresolvable patient/encounter → the locked
      not-found pattern (one component), never another record's data */
   if (!template || !patientId || state === null) {

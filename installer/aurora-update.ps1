@@ -8,7 +8,12 @@
 
   The database, the model, PostgreSQL, aurora.env (and every secret in it), the
      backup key and the AI service are UNTOUCHED on the happy path. Clinician
-     downtime is only the stop->start window.
+     downtime is only the stop->start window - widened, for an update that changes
+     the database, to start BEFORE the pre-update backup (step 4a).
+
+  The WRITE PAUSE (release gate (a), 2026-12-01): until the new build is confirmed
+     healthy it refuses every change (update-validation.pause beside its exe), so a
+     rollback can never discard documentation recorded in the validation window.
 
   The rollback contract (sec 2.5): EF migrations are forward-only, so restoring the
      old binary alone can leave it running against a newer schema. We compute
@@ -56,6 +61,15 @@ param(
   # different facts and only one of them may outrank the service.
   [string]$FallbackInstallDir = 'C:\Aurora',
   [switch]$AllowMajor,                       # permit a cross-major update (supervised only)
+  # THE ROLLBACK DRILL (release gate (b); installer\README.md item 17). SUPERVISED
+  # ONLY - aurora-update.iss never passes it, and test-update-exitcodes.ps1 fails
+  # if it ever does. Runs the REAL update with the REAL package, then, once the new
+  # build is up and confirmed paused, holds the validation window open for
+  # -DrillHoldSec seconds (try saving something: it must be refused) and rolls
+  # back exactly as a failed health check would - server.prev restored, and the
+  # pre-update database restored when the package carries a migration. Exit 3.
+  [switch]$DrillFailHealth,
+  [int]$DrillHoldSec = 60,
   # Seconds to wait for the NEW build to answer /healthz with its own build stamp.
   # Migrations run BEFORE the server serves anything, so this is really "how long
   # may the schema work take". Raised automatically for a skipped-release hop -
@@ -167,6 +181,29 @@ function Get-MissingEnvKeys {
     if ($k -ne '') { $present[$k] = $true }
   }
   return @($RequiredKeys | Where-Object { -not $present.ContainsKey($_) })
+}
+
+# ---- the update WRITE PAUSE (release gate (a), 2026-12-01) ----------------------
+# While the file below sits beside the new build's exe, that build refuses every
+# database change with a 503 (server\Core\Shared\UpdateWritePause.cs), so a build
+# that is then rolled back has written NOTHING - no dose, completion or I&O entry
+# can vanish with the restored pre-update database. The file carries an `until`
+# time so a pause can never outlive a dead updater for long. It must cover the
+# whole health wait - which can run to ~2x HealthTimeoutSec, since every 2-second
+# poll may itself wait 2 seconds for an answer - plus the rollback's stop. PURE.
+$UpdateWritePauseFile = 'update-validation.pause'
+function Get-WritePauseUntil {
+  param([Parameter(Mandatory)][datetime]$NowUtc, [Parameter(Mandatory)][int]$HealthTimeoutSec)
+  return $NowUtc.AddSeconds((2 * $HealthTimeoutSec) + 120)
+}
+# The file's text: {"until":"<UTC, ISO 8601, Z>","package":"<version>"}. The time is
+# formatted with the INVARIANT culture and literal T/Z: a bare ':' in a .NET format
+# string is the CULTURE's time separator, so a server set to a locale that uses '.'
+# would otherwise write a time the server cannot read. PURE.
+function New-WritePauseContent {
+  param([Parameter(Mandatory)][datetime]$UntilUtc, [Parameter(Mandatory)][string]$PackageVersion)
+  $stamp = $UntilUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+  return (@{ until = $stamp; package = $PackageVersion } | ConvertTo-Json -Compress)
 }
 # ---- install-directory resolution ORDER (pure; the CIM lookup is separate) -----
 # Kept pure and unit-tested precisely because the previous version of this rule
@@ -508,6 +545,31 @@ if ($requiredKeys.Count -eq 0) {
    at=(Get-Date).ToUniversalTime().ToString('s') } | ConvertTo-Json | Set-Content -Encoding ascii $stateFile
 try { & $exe audit app-update start --actor update | Out-Null } catch { }
 
+# ---- 4a. an update that changes the database: stop AuroraServer FIRST ----
+# A failed migration-bearing update restores the snapshot taken in step 4. Anything
+# the OLD build saved after that snapshot and before step 5's stop would be thrown
+# away by such a rollback - and the born-verified backup (pg_dump plus a full
+# scratch restore) can take minutes on a real database. Stopping first makes the
+# restore point the exact last thing anyone documented (release gate (a),
+# 2026-12-01). The price is the backup's duration of extra downtime, paid only by
+# updates that carry a migration: one without never restores the database, so it
+# keeps the short stop->start window.
+$stoppedForBackup = $false
+if ($migrationWillRun) {
+  Say "this update changes the database - stopping AuroraServer BEFORE the restore point, so nothing saved afterwards can be lost (clinicians offline from now)..."
+  try { Stop-Service AuroraServer -Force; $stoppedForBackup = $true }
+  catch { Fail "could not stop AuroraServer ($($_.Exception.Message)) - nothing has been changed and the binaries were not touched." }
+}
+# A refusal after that early stop must put the untouched old build back in service
+# before it says "nothing changed" - the wizard's rc=1 text promises it is running.
+function Restart-AfterEarlyStop {
+  if (-not $stoppedForBackup) { return }
+  try { Start-Service AuroraServer }
+  catch {
+    FailBetweenStates "AuroraServer was stopped for the restore point and did not start again ($($_.Exception.Message)). Nothing else was changed - the installed build and the database are untouched. Start it with 'sc start AuroraServer'."
+  }
+}
+
 # ---- 4. take the restore point (the SAME born-restore-verified backup engine) ----
 Say "taking a born-verified database backup as the restore point..."
 # Relax the preference around the native call - see the note on the rollback
@@ -520,20 +582,23 @@ $backupOut = & $exe backup --actor update 2>&1
 $backupRc  = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 $backupOut | ForEach-Object { Say "  $_" }
-if ($backupRc -ne 0) { Fail "the pre-update backup FAILED - no restore point, no update. Nothing has changed." }
+if ($backupRc -ne 0) { Restart-AfterEarlyStop; Fail "the pre-update backup FAILED - no restore point, no update. Nothing has changed." }
 $backupFile = ([regex]::Match(($backupOut -join "`n"), 'BACKUP OK:\s*(\S+)').Groups[1].Value)
-if (-not $backupFile) { Fail "could not determine the backup filename from the backup output - aborting before any change." }
+if (-not $backupFile) { Restart-AfterEarlyStop; Fail "could not determine the backup filename from the backup output - aborting before any change." }
 Say "restore point = $backupFile"
 
 # ---- 5. stop AuroraServer (Postgres + AuroraAI stay up) - the DB is now quiescent ----
-Say "stopping AuroraServer (clinicians briefly offline)..."
-# Wrapped. Bare, this ran under $ErrorActionPreference='Stop' outside any try, so
-# a service that would not stop killed the script with a RAW PowerShell error and
-# PowerShell's own exit 1 - which the wizard renders as the tidy "the update was
-# NOT applied ... nothing needs to be recovered". True here by luck, but stated by
-# accident rather than by the code. Say it deliberately instead.
-try { Stop-Service AuroraServer -Force }
-catch { Fail "could not stop AuroraServer ($($_.Exception.Message)) - nothing has been changed and the binaries were not touched. The pre-update backup ($backupFile) is on disk." }
+# (already stopped in step 4a when this update changes the database)
+if (-not $stoppedForBackup) {
+  Say "stopping AuroraServer (clinicians briefly offline)..."
+  # Wrapped. Bare, this ran under $ErrorActionPreference='Stop' outside any try, so
+  # a service that would not stop killed the script with a RAW PowerShell error and
+  # PowerShell's own exit 1 - which the wizard renders as the tidy "the update was
+  # NOT applied ... nothing needs to be recovered". True here by luck, but stated by
+  # accident rather than by the code. Say it deliberately instead.
+  try { Stop-Service AuroraServer -Force }
+  catch { Fail "could not stop AuroraServer ($($_.Exception.Message)) - nothing has been changed and the binaries were not touched. The pre-update backup ($backupFile) is on disk." }
+}
 
 # ---- 6. swap the binaries; carry aurora.env across UNCHANGED ----
 try {
@@ -579,18 +644,61 @@ Say "starting AuroraServer (applying any database updates)..."
 # A failed start is not a reason to abort - it is precisely the condition the
 # rollback below exists for. Record it and fall through to the health loop, which
 # will time out and roll back, giving the operator the honest exit 3.
-try { Start-Service AuroraServer }
-catch { Say "WARNING - Start-Service failed ($($_.Exception.Message)). Treating this as an unhealthy start; the health check below will time out and the rollback will run." }
+#
+# THE WRITE PAUSE goes in first (release gate (a)): the new build must not save a
+# single change until it is confirmed, because a rollback would discard it. If the
+# pause cannot be written, the new build is NOT started at all - the rollback below
+# puts the old one back. And "healthy" includes "the pause is in force": a build
+# that is up but not honouring the pause has proved nothing about safety, so it
+# counts as unhealthy.
+$pauseFile = Join-Path $server $UpdateWritePauseFile
+$pauseUntil = Get-WritePauseUntil -NowUtc (Get-Date).ToUniversalTime() -HealthTimeoutSec $HealthTimeoutSec
+if ($DrillFailHealth) { $pauseUntil = $pauseUntil.AddSeconds($DrillHoldSec) }   # the drill's held window stays paused too
+$pauseOk = $false
+try {
+  Set-Content -Encoding ascii -Path $pauseFile -Value (New-WritePauseContent -UntilUtc $pauseUntil -PackageVersion $package.version)
+  $pauseOk = $true
+  Say "changes are paused on the new build until it is confirmed (reads keep working)."
+} catch {
+  Say "could not write the update pause file ($($_.Exception.Message)) - the new build will not be started without it."
+}
 $healthy = $false
-for ($i = 0; $i -lt [Math]::Ceiling($HealthTimeoutSec / 2); $i++) {
-  try {
-    $h = Invoke-RestMethod "http://127.0.0.1:$srvPort/healthz" -TimeoutSec 2
-    if ($h.status -eq 'ok' -and $h.build -eq $package.commit) { $healthy = $true; break }
-  } catch {}
-  Start-Sleep 2
+$pauseNotHonoured = $false
+if ($pauseOk) {
+  try { Start-Service AuroraServer }
+  catch { Say "WARNING - Start-Service failed ($($_.Exception.Message)). Treating this as an unhealthy start; the health check below will time out and the rollback will run." }
+  for ($i = 0; $i -lt [Math]::Ceiling($HealthTimeoutSec / 2); $i++) {
+    try {
+      $h = Invoke-RestMethod "http://127.0.0.1:$srvPort/healthz" -TimeoutSec 2
+      if ($h.status -eq 'ok' -and $h.build -eq $package.commit) {
+        if ($h.writesPaused -eq $true) { $healthy = $true; break }
+        $pauseNotHonoured = $true
+      }
+    } catch {}
+    Start-Sleep 2
+  }
+}
+
+$drillRollback = $false
+if ($healthy -and $DrillFailHealth) {
+  Say "DRILL: the new build $($package.version) is up and changes are paused. Holding the validation window for ${DrillHoldSec}s - try to save something now (it must be refused; reading must work)."
+  Start-Sleep -Seconds $DrillHoldSec
+  $healthy = $false
+  $drillRollback = $true
 }
 
 if ($healthy) {
+  # ---- 7b. lift the pause: the new build is the live one now ----
+  try { Remove-Item -Force $pauseFile -ErrorAction Stop } catch { }
+  $lifted = $false
+  for ($i = 0; $i -lt 5; $i++) {
+    try { if ((Invoke-RestMethod "http://127.0.0.1:$srvPort/healthz" -TimeoutSec 2).writesPaused -eq $false) { $lifted = $true; break } } catch {}
+    Start-Sleep 1
+  }
+  if ($lifted) { Say "changes are saved again." }
+  else {
+    Say "WARNING - the new build still reports changes paused. Delete $pauseFile by hand; otherwise the pause lifts by itself at $($pauseUntil.ToString('u')) (UTC)."
+  }
   # ---- 8. success ----
   @{ phase='complete'; version=$package.version; at=(Get-Date).ToUniversalTime().ToString('s') } |
     ConvertTo-Json | Set-Content -Encoding ascii $stateFile
@@ -601,15 +709,34 @@ if ($healthy) {
 }
 
 # ============================ ROLLBACK (sec 2.5) ============================
-Say "the new build did not become healthy within ${HealthTimeoutSec}s - ROLLING BACK to $($installed.version)."
+if ($drillRollback) { Say "DRILL: treating the update as failed - ROLLING BACK to $($installed.version) exactly as a failed health check would." }
+elseif (-not $pauseOk) { Say "the new build was never started (no update pause) - ROLLING BACK to $($installed.version)." }
+elseif ($pauseNotHonoured) { Say "the new build answered but did NOT report changes paused - it cannot be trusted with the validation window. ROLLING BACK to $($installed.version)." }
+else { Say "the new build did not become healthy within ${HealthTimeoutSec}s - ROLLING BACK to $($installed.version)." }
 try {
   Stop-Service AuroraServer -Force -ErrorAction SilentlyContinue
 
-  # restore the old binary (server.prev carries the old aurora.env too)
+  # restore the old binary (server.prev carries the old aurora.env too). The failed
+  # build's folder goes with its pause file; it saved nothing while it ran.
   if (Test-Path $serverPrev) {
-    Remove-Item -Recurse -Force $server -ErrorAction SilentlyContinue
+    # The failed build's folder must be GONE before the old one moves back.
+    # Move-Item onto a folder that still exists does not replace it - it NESTS the
+    # source inside it (server\server.prev), and the rollback used to carry on as
+    # if it had worked: the old build unreachable, the database restored for it,
+    # and then a start of whatever was left of the new build. Found 2026-12-01 in a
+    # local rehearsal, where one undeletable file was enough. A file still held by
+    # a process slow to exit is the realistic cause on a server, so retry; if the
+    # folder will not go, stop HERE, where the manual-recovery text below is true.
+    for ($try = 1; $try -le 10 -and (Test-Path $server); $try++) {
+      Remove-Item -Recurse -Force $server -ErrorAction SilentlyContinue
+      if (Test-Path $server) { Start-Sleep -Seconds 2 }
+    }
+    if (Test-Path $server) {
+      throw "the failed build's folder $server could not be removed (a file in it is still in use), so the old build was NOT moved back - it is still at $serverPrev"
+    }
     Move-Item $serverPrev $server
   }
+  Remove-Item -Force (Join-Path $server $UpdateWritePauseFile) -ErrorAction SilentlyContinue
 
   # if the failed update advanced the schema, restore the pre-update snapshot too.
   # Use the PACKAGE binary for the restore (the OLD binary may predate the `restore`
@@ -654,6 +781,7 @@ try {
   @{ phase='rolled-back'; version=$installed.version; at=(Get-Date).ToUniversalTime().ToString('s') } |
     ConvertTo-Json | Set-Content -Encoding ascii $stateFile
   try { & $exe audit app-update rolled-back --actor update | Out-Null } catch { }
+  if ($drillRollback) { FailRolledBack "DRILL COMPLETE - the system was rolled back to $($installed.version) and is running normally. Now check the drill items in installer\README.md item 17." }
   FailRolledBack "UPDATE FAILED - the system was rolled back to $($installed.version) and is running normally. The failed package was not applied."
 }
 catch {

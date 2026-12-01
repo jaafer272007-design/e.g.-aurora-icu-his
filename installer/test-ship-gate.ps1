@@ -30,11 +30,12 @@ $reqPath = Join-Path $repoRoot 'scripts\ship-requirements.json'
 
 # ---------------------------------------------------- the refusal alphabet --
 Section 'The refusal classes are a fixed vocabulary'
-Assert ($script:ShipGateClasses.Count -eq 18) '18 classes exactly (a class added or dropped is a deliberate act)'
+Assert ($script:ShipGateClasses.Count -eq 21) '21 classes exactly (a class added or dropped is a deliberate act)'
 foreach ($c in @('SOURCE-DIRTY-TREE', 'SOURCE-NOT-ON-MAIN', 'CI-EVIDENCE-MISSING', 'CI-RED',
                  'CI-JOB-MISSING', 'CI-JOB-RED', 'STAGING-UNAVAILABLE', 'STAGING-WRONG-ENVIRONMENT',
                  'STAGING-CONTENT-MISMATCH', 'SUITE-INVENTORY-DRIFT', 'SUITE-EVIDENCE-MISSING',
-                 'SUITE-RED', 'SUITE-STALE-CONTENT', 'VERIFY-UNAVAILABLE', 'VERIFY-MALFORMED')) {
+                 'SUITE-RED', 'SUITE-STALE-CONTENT', 'VERIFY-UNAVAILABLE', 'VERIFY-MALFORMED',
+                 'LOCAL-EVIDENCE-MISSING', 'LOCAL-EVIDENCE-RED', 'LOCAL-EVIDENCE-INCOMPLETE')) {
   Assert ($script:ShipGateClasses -contains $c) "class $c exists"
 }
 
@@ -85,6 +86,31 @@ Assert ($p.Count -ge 1 -and (@($p) -join ' ') -match 'applianceWorkflowFile') 'a
 $p = Get-ShipRequirementProblems -Req ('{"schema":"aurora-ship-requirements/1"}' | ConvertFrom-Json)
 Assert ((@($p) -join ' ') -match "missing required field 'clinicalSuitesGate'") 'clinicalSuitesGate is a REQUIRED field (its absence cannot mean disabled)'
 Assert ((@($p) -join ' ') -match "missing required field 'applianceWorkflowFile'") 'applianceWorkflowFile is a REQUIRED field'
+# ---- verificationSource moves invariants B and C off GitHub (owner decision
+# 2026-12-01), so it gets clinicalSuitesGate's airtightness: no typo can mean
+# 'local', no reason means refusal, and every excluded step must say why.
+Assert ((@($p) -join ' ') -match "missing required field 'verificationSource'") 'verificationSource is a REQUIRED field (its absence cannot mean either source)'
+Assert ((@($p) -join ' ') -match "missing required field 'localExcludedSteps'") 'localExcludedSteps is a REQUIRED field'
+$broken = Get-Content -Raw $reqPath | ConvertFrom-Json
+$broken.verificationSource = 'locally'
+$p = Get-ShipRequirementProblems -Req $broken
+Assert ($p.Count -ge 1 -and (@($p) -join ' ') -match 'verificationSource') 'an unrecognised verificationSource is REFUSED, never defaulted'
+$broken = Get-Content -Raw $reqPath | ConvertFrom-Json
+$broken.verificationSourceReason = ' '
+$p = Get-ShipRequirementProblems -Req $broken
+Assert ($p.Count -ge 1 -and (@($p) -join ' ') -match 'written reason') 'moving the CI evidence without a written reason is refused'
+$broken = Get-Content -Raw $reqPath | ConvertFrom-Json
+$broken.localEvidenceDir = '..\..\Windows'
+$p = Get-ShipRequirementProblems -Req $broken
+Assert ($p.Count -ge 1 -and (@($p) -join ' ') -match 'localEvidenceDir') 'a localEvidenceDir that is not a plain relative folder is refused'
+$broken = Get-Content -Raw $reqPath | ConvertFrom-Json
+$broken.localExcludedSteps = @([pscustomobject]@{ job = 'no-such-job'; step = 'x'; reason = 'y' })
+$p = Get-ShipRequirementProblems -Req $broken
+Assert ($p.Count -ge 1 -and (@($p) -join ' ') -match 'no-such-job') 'an excluded step in a job that is not required is refused'
+$broken = Get-Content -Raw $reqPath | ConvertFrom-Json
+$broken.localExcludedSteps = @([pscustomobject]@{ job = 'frontend'; step = 'x'; reason = '' })
+$p = Get-ShipRequirementProblems -Req $broken
+Assert ($p.Count -ge 1 -and (@($p) -join ' ') -match 'no written reason') 'an excluded step without a written reason is refused'
 
 # ------------------------------------------------------------ fixtures ------
 # Two distinct commits: A is the shipping commit; B is a DIFFERENT commit
@@ -370,6 +396,108 @@ $e = New-GoodSuites; $e.runs['deployed-orders-e2e.yml'].headResolvable = $false
 $v = Test-ShipSuites -Req $reqStrict -Ste $e -Sha $SHA_A
 Assert (-not $v.ok -and $v.class -eq 'SUITE-STALE-CONTENT' -and $v.reason -match 'unknown to this clone') 'an unresolvable run head cannot prove content equality'
 
+# ------------------------------------------- B + C, sourced locally ---------
+Section 'Test-ShipLocalEvidence (verificationSource = local)'
+$TREE_A = 'e' * 40
+function New-GoodLocal {
+  # the record's commit is SHA_B on purpose: the record is keyed by CONTENT
+  # (the root tree), so a run on another commit with the same tree counts.
+  $jobs = @()
+  foreach ($j in @($req.ciRequiredJobs)) {
+    $steps = @(@{ name = 'actions/checkout@v4'; conclusion = 'setup-action' },
+               @{ name = "build $j"; conclusion = 'success' })
+    foreach ($x in @($req.localExcludedSteps)) {
+      if ($null -ne $x -and [string]$x.job -eq [string]$j) { $steps += @{ name = [string]$x.step; conclusion = 'excluded' } }
+    }
+    $jobs += @{ name = [string]$j; conclusion = 'success'; steps = $steps }
+  }
+  $rec = @{ schema = 'aurora-local-ci/1'; commit = $SHA_B; tree = $TREE_A; workflow = [string]$req.ciWorkflowFile
+            finishedUtc = '2026-12-01T20:00:00Z'; logs = 'C:\logs'; conclusion = 'success'; jobs = $jobs
+            appliance = @{ conclusion = 'success'; build = $SHA_B } }
+  return @{ tree = $TREE_A; treeOk = $true; path = 'C:\evidence\e.json'; read = $true; error = ''; record = $rec }
+}
+function Get-LocalJob($lev, [string]$name) { foreach ($j in @($lev.record.jobs)) { if ($j.name -eq $name) { return $j } } }
+$firstJob = [string]@($req.ciRequiredJobs)[0]
+
+$v = Test-ShipLocalEvidence -Req $req -Lev (New-GoodLocal) -Sha $SHA_A
+Assert ($v.ok) 'a green local record for this content authorizes'
+Assert ($v.reason -match 'run on this machine') 'and says where it was proved'
+Assert ($v.reason -match 'booted against a real PostgreSQL') 'and says the package booted'
+if (@($req.localExcludedSteps).Count -gt 0) {
+  Assert ($v.reason -match 'excluded by the committed list') 'and says that steps were excluded'
+}
+
+$e = New-GoodLocal; $e.treeOk = $false; $e.error = 'git broke'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'VERIFY-UNAVAILABLE') 'an unreadable content tree is VERIFY-UNAVAILABLE (fail closed)'
+
+$e = New-GoodLocal; $e.read = $false; $e.record = $null
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-MISSING') 'no record for this content is LOCAL-EVIDENCE-MISSING'
+Assert ($v.reason -match 'verify-local\.py') 'and the refusal says how to produce one'
+
+$e = New-GoodLocal; $e.record.schema = 'something-else/9'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'VERIFY-MALFORMED') 'a record of an unknown schema is VERIFY-MALFORMED'
+
+$e = New-GoodLocal; $e.record.tree = 'f' * 40
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-MISSING') 'a record for a DIFFERENT tree is refused'
+Assert ($v.reason -match 'different bytes is not evidence') 'and states the rule: a green run against different bytes is not evidence'
+
+$e = New-GoodLocal; $e.record.workflow = 'other.yml'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-INCOMPLETE') 'a record of another workflow is LOCAL-EVIDENCE-INCOMPLETE'
+
+$e = New-GoodLocal; $e.record.jobs = @($e.record.jobs | Where-Object { $_.name -ne 'production-seed' })
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-INCOMPLETE' -and $v.reason -match 'production-seed') 'a required job missing from the record is LOCAL-EVIDENCE-INCOMPLETE and named'
+
+$e = New-GoodLocal; (Get-LocalJob $e $firstJob).steps = @()
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-INCOMPLETE') 'a job with no steps proves nothing (vacuity guard)'
+
+$e = New-GoodLocal; (Get-LocalJob $e 'server').steps[1].conclusion = 'failure'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-RED' -and $v.reason -match 'build server') 'a failed step is LOCAL-EVIDENCE-RED and named'
+
+$e = New-GoodLocal; (Get-LocalJob $e 'server').steps[1].conclusion = 'not-run'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-RED') 'a step that never ran is not green'
+
+$e = New-GoodLocal; (Get-LocalJob $e 'frontend').steps[1].conclusion = 'excluded'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-INCOMPLETE' -and $v.reason -match 'does not allow') 'skipping a step the committed list does not name is LOCAL-EVIDENCE-INCOMPLETE'
+
+$ex = @($req.localExcludedSteps | Where-Object { $null -ne $_ }) | Select-Object -First 1
+if ($null -ne $ex) {
+  $e = New-GoodLocal
+  $other = @($req.ciRequiredJobs | Where-Object { $_ -ne $ex.job })[0]
+  (Get-LocalJob $e $other).steps += @{ name = [string]$ex.step; conclusion = 'excluded' }
+  $v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+  Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-INCOMPLETE') 'an allowed step name skipped in a DIFFERENT job is still refused (job and step both match)'
+}
+
+$e = New-GoodLocal; (Get-LocalJob $e 'server').conclusion = 'failure'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-RED') 'a red job is red even when its listed steps look green'
+
+$e = New-GoodLocal; $e.record.appliance.conclusion = 'failure'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-RED' -and $v.reason -match 'did not boot') 'a package that did not boot is LOCAL-EVIDENCE-RED'
+
+$e = New-GoodLocal; $e.record.appliance = $null
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-RED') 'a record with no package boot at all is LOCAL-EVIDENCE-RED'
+
+$e = New-GoodLocal; $e.record.appliance.build = 'dev'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-RED' -and $v.reason -match 'not the verified commit') 'a boot that reports another build proves nothing'
+
+$e = New-GoodLocal; $e.record.conclusion = 'failure'
+$v = Test-ShipLocalEvidence -Req $req -Lev $e -Sha $SHA_A
+Assert (-not $v.ok -and $v.class -eq 'LOCAL-EVIDENCE-RED') 'a record whose overall conclusion is red is refused'
+
 # --------------------------------------- the chokepoint is STRUCTURAL -------
 Section 'build-protected.ps1 cannot bypass the ship gate (AST pins)'
 $bpPath = Join-Path $PSScriptRoot 'build-protected.ps1'
@@ -440,6 +568,19 @@ Assert (Test-Path $applPath) "applianceWorkflowFile '$($req.applianceWorkflowFil
 
 foreach ($j in @($req.ciRequiredJobs)) {
   Assert ($ciText -match "(?m)^  $([regex]::Escape([string]$j)):") "required job '$j' exists in ci.yml (a rename breaks this test, not the gate silently)"
+}
+
+# Every step the local run may leave out must still EXIST in ci.yml under
+# that exact name, so a renamed step cannot turn into a silent extra skip.
+foreach ($x in @($req.localExcludedSteps | Where-Object { $null -ne $_ })) {
+  Assert ($ciText -match "(?m)^\s+- name: $([regex]::Escape([string]$x.step))\s*$") "excluded step '$($x.step)' exists in ci.yml by that exact name"
+}
+$vlPath = Join-Path $repoRoot 'scripts\verify-local.py'
+Assert (Test-Path $vlPath) 'scripts\verify-local.py exists (the gate tells people to run it)'
+if (Test-Path $vlPath) {
+  $vlText = Get-Content -Raw $vlPath
+  Assert ($vlText -match 'ship-requirements\.json') 'verify-local.py reads ship-requirements.json (one truth for jobs and exclusions)'
+  Assert ($vlText -match 'aurora-local-ci/1') 'verify-local.py writes the record schema the gate reads'
 }
 
 # frontendContextPaths must equal the print suite's ctx_hash list - SAME

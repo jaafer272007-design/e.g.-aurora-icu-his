@@ -1,0 +1,35 @@
+﻿== 1. 1.3.0 running, with data ==
+  ok    1.3.0 serving (old build stamp)  (= 2c92e913a4bb140d4667f9e0f987097de5441c31)
+  ok    office account created on 1.3.0  (= 200)
+  ok    a record saved on 1.3.0 before the update (bed DRILL-PRE)  (= 200)
+  db head before: 20260822123805_AddWards
+== 2. the DRILL: real package, held window, forced rollback ==
+  ok    held window: NEW build serving  (= 1cb599098980aca75b9ec822712c8b1cebaf7d42)
+  ok    held window: healthz writesPaused  (= True)
+  ok    held window: a save is refused  (= 503)
+  ok    held window: Retry-After sent  (= 30)
+  refusal text: Aurora is finishing an update and is not saving changes for a moment. Nothing was saved — try again in a minute.
+  ok    held window: reading still works  (= 200)
+  ok    held window: sign-in refused too  (= 503)
+  ok    held window: the refused bed is not in the database  (= 0)
+  ok    held window: the migration HAS run on the new build  (= True)
+  ok    drill exit code (3 = failed and rolled back)  (= 3)
+  ok    after the drill: 1.3.0 serving again  (= 2c92e913a4bb140d4667f9e0f987097de5441c31)
+  ok    after the drill: DB migration head restored  (= 20260822123805_AddWards)
+  ok    after the drill: the pre-update record survived  (= 1)
+  ok    after the drill: nothing from the window exists  (= 0)
+  ok    after the drill: server.prev moved back  (= False)
+  ok    after the drill: no pause file left in the live build  (= False)
+  ok    after the drill: update-state.json phase  (= rolled-back)
+  ok    after the drill: saving works on 1.3.0  (= 200)
+== 3. the REAL update (no drill) ==
+  ok    update exit code (0 = applied)  (= 0)
+  ok    after the update: 1.4.0 serving  (= 1cb599098980aca75b9ec822712c8b1cebaf7d42)
+  ok    after the update: changes no longer paused  (= False)
+  ok    after the update: pause file removed  (= False)
+  ok    after the update: DB at the new migration head  (= 20261015232419_AddOrderNursingSchedule)
+  ok    after the update: earlier records survived the migration  (= 2)
+  ok    after the update: saving works on 1.4.0  (= 200)
+  ok    after the update: update-state.json phase  (= complete)
+
+RESULT: 0 failure(s)

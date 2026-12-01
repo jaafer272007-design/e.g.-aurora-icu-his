@@ -7,7 +7,9 @@ import type {
   Encounter, LabDraw, Observation, ObservationType, Order, PatientIdentity, RosterRecordDto,
 } from '../../lib/api/types'
 import { dayOffsetOf, localStamp } from '../../lib/time'
+import { nextExpectedDose } from '../../lib/marSchedule'
 import { computeNews2, computeSofa, type ScoreResult } from '../../lib/scoring'
+import { sessionMay } from '../../lib/session'
 import type {
   ActiveOrdersData, AdmissionNoteData, ConsultReportData, DailyProgressData, DischargeSummaryData,
   FaceSheetData, FlowsheetColumn, FlowsheetData, FlowsheetRow, FlowsheetSection,
@@ -118,10 +120,16 @@ export async function resolveContext(patientId: string, preferredEncounterId?: s
   /* primes dispositionLabel (the MANAGED vocabulary) before any template
      renders — historical documents resolve retired entries too */
   await getDispositions().catch(() => {})
+  /* orders are read only by a role that may read them (the restricted-role
+     lock-out fix): every template resolves its context here, so asking
+     unconditionally made even the Face Sheet — identity only — draw a 403
+     and raise the app-wide access refusal for the Receptionist. A template
+     that SHOWS orders declares orders.view (registry `needs`) and is never
+     offered to such a role; for the rest, no orders is the truth they get. */
   const [roster, encounters, allOrders] = await Promise.all([
     getRosterRecord(patientId),
     getEncounters({ patientId }),
-    getPatientOrders(patientId),
+    sessionMay('orders.view') ? getPatientOrders(patientId) : Promise.resolve([] as Order[]),
   ])
   const target =
     (preferredEncounterId && encounters.find(e => e.encounterId === preferredEncounterId)) ||
@@ -182,25 +190,33 @@ async function buildPrintScores(patientId: string, encounter: Encounter | null):
    *  observation source is unavailable and nothing is derived */
   sofaWorst: ScoreResult | null
 }> {
+  /* defensive: every template that prints scores declares results.view +
+     orders.view, so this runs for such a role only — but SOFA is never
+     computed from half its inputs if it ever does */
+  const sofaReadable = sessionMay('results.view') && sessionMay('orders.view')
   const [obs, draws, orders] = await Promise.all([
     getObservations(patientId, encounter?.encounterId),
-    getLabDraws(patientId),
-    getPatientOrders(patientId),
+    sofaReadable ? getLabDraws(patientId) : Promise.resolve(null),
+    sofaReadable ? getPatientOrders(patientId) : Promise.resolve(null),
   ])
   const now = new Date()
   if (obs === null) return { scores: { sofa: '— (observation data unavailable)', news2: '— (observation data unavailable)' }, sofaWorst: null }
-  const sofa = computeSofa({ labs: draws, observations: obs, orders, weightKg: encounter?.weightKg ?? null, now })
+  const sofa = sofaReadable
+    ? computeSofa({ labs: draws!, observations: obs, orders: orders!, weightKg: encounter?.weightKg ?? null, now })
+    : null
   const news2 = computeNews2({ observations: obs, now })
   return {
     scores: {
-      sofa: sofa.worst.complete
+      sofa: sofa === null
+        ? '— (not available to this role)'
+        : sofa.worst.complete
         ? `${sofa.worst.total} / 24 (worst 24 h)`
         : `Incomplete — ${sofa.worst.computedCount}/6 systems scored`,
       news2: news2.result.complete
         ? `${news2.result.total} / 20 · ${news2.band!.label}`
         : `Incomplete — ${news2.result.computedCount}/7 parameters`,
     },
-    sofaWorst: sofa.worst,
+    sofaWorst: sofa?.worst ?? null,
   }
 }
 
@@ -673,6 +689,7 @@ export async function buildMar(patientId: string, encounterId?: string): Promise
       prnIndication: o.medication!.prnIndication,
       status: o.status,
       stoppedReason: o.status === 'discontinued' ? o.statusReason : undefined,
+      nextDue: nextExpectedDose(o, Date.now()) ?? undefined,
       /* the SCHEDULED slots per drug ARE the columns (a q8h drug → 3, a
          q4h → 6 — the validator's decision, no uniform grid). Documented
          doses always print; still-scheduled slots print as awaiting
@@ -684,6 +701,7 @@ export async function buildMar(patientId: string, encounterId?: string): Promise
           adminId: a.adminId, scheduledTime: a.scheduledTime,
           status: a.status, documentedTime: a.documentedTime,
           documentedBy: a.documentedBy, reason: a.reason,
+          round: a.round,
         })),
     })),
     unscheduledCount: meds.length - scheduled.length,

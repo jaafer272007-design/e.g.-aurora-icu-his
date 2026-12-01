@@ -188,6 +188,30 @@ try {
     (ConvertTo-SingleLine (Get-Content -Raw $zeroByte))
 } finally { Remove-Item -Force $zeroByte -ErrorAction SilentlyContinue }
 
+Write-Host 'update write pause (release gate (a)) - the file the new build reads'
+$t0 = [datetime]::SpecifyKind([datetime]'2026-12-01T10:00:00', [DateTimeKind]::Utc)
+Assert-Equal 'file name the server reads (UpdateWritePause.cs)' 'update-validation.pause' $UpdateWritePauseFile
+Assert-Equal 'default 120 s wait: pause covers 2x the wait + 120 s' '2026-12-01T10:06:00' `
+  ((Get-WritePauseUntil -NowUtc $t0 -HealthTimeoutSec 120).ToString('s'))
+Assert-Equal 'skipped-hop 600 s wait: 2x + 120 s' '2026-12-01T10:22:00' `
+  ((Get-WritePauseUntil -NowUtc $t0 -HealthTimeoutSec 600).ToString('s'))
+$pc = New-WritePauseContent -UntilUtc (Get-WritePauseUntil -NowUtc $t0 -HealthTimeoutSec 120) -PackageVersion '1.4.0'
+# read the raw text: pwsh 7's ConvertFrom-Json turns an ISO string into a DateTime
+function Get-PauseField([string]$Text, [string]$Name) { [regex]::Match($Text, '"' + $Name + '":"([^"]*)"').Groups[1].Value }
+Assert-Equal 'content is one line'                     1 (@($pc -split "`n").Count)
+Assert-Equal 'content is JSON carrying the package'    '1.4.0' (($pc | ConvertFrom-Json).package)
+Assert-Equal 'until is ISO 8601 UTC with a Z'          '2026-12-01T10:06:00Z' (Get-PauseField $pc 'until')
+# the culture trap: under a locale whose time separator is '.', a bare 'HH:mm' format
+# writes 10.06 - a time the server cannot parse. Measured against the same call.
+$prevCulture = [Threading.Thread]::CurrentThread.CurrentCulture
+try {
+  [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('fi-FI')
+  $pcFi = (New-WritePauseContent -UntilUtc (Get-WritePauseUntil -NowUtc $t0 -HealthTimeoutSec 120) -PackageVersion '1.4.0')
+  $bareFi = $t0.ToString('HH:mm')   # the trap itself, under the same culture
+} finally { [Threading.Thread]::CurrentThread.CurrentCulture = $prevCulture }
+Assert-Equal 'the trap is real here (a bare HH:mm writes a dot)' '10.00' $bareFi
+Assert-Equal 'until stays ISO under a dotted-time locale' '2026-12-01T10:06:00Z' (Get-PauseField $pcFi 'until')
+
 Write-Host ''
 Write-Host ("RESULT: " + $script:Pass + " passed, " + $script:Fail + " failed")
 if ($script:Fail -gt 0) { exit 1 }

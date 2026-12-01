@@ -125,6 +125,27 @@ already-shipped version to prove the refusal fires. `build.ps1` /
 `build-all.ps1` produce `-UNPROTECTED` smoke artifacts that never ship and are
 deliberately not gated.
 
+### Before a shipping build: verify the commit on the build machine
+
+Since 2026-12-01 GitHub Actions does not run for this repository (the account
+is billing-locked, and the owner decided not to restore it), so the ship gate
+reads its CI evidence from the build machine instead:
+`verificationSource` is `local` in `scripts/ship-requirements.json`. On the
+commit you are about to ship (merged to `main`, clean tree), run once:
+
+```powershell
+python scripts\verify-local.py        # about 10 minutes; needs PostgreSQL, .NET 8, Node, Git Bash, PyYAML
+```
+
+It runs `ci.yml`'s four required jobs from the YAML itself on a clean checkout
+of that commit, boots the update package the run built against a real
+PostgreSQL (restart and concurrent boot included), and writes one record per
+content tree under `%LOCALAPPDATA%\Aurora\ship-evidence\`. `build-protected.ps1`
+refuses (`LOCAL-EVIDENCE-MISSING`) until that record exists and is green. The
+one step it may leave out, and why, is listed in `localExcludedSteps`; the
+gate prints it on every build. Set `verificationSource` back to `github` when
+Actions runs again.
+
 ## Build the installer (on a build machine — SDK/Node/Inno/internet)
 
 The **build** machine needs the .NET 8 SDK, Node, [Inno Setup 6](https://jrsoftware.org/isinfo.php), and internet. The **hospital** machine needs none of it — including the one runtime the bundled PostgreSQL binaries depend on, the **Microsoft Visual C++ runtime**, which is *not* part of Windows: the installer **carries it** (`vc_redist.x64.exe`, staged by `build.ps1` step 3b, Microsoft-signed) and installs it silently on the hospital machine before the database is set up, so a freshly imaged PC works next-next-finish. *(Until 2026-09-05 this was an undeclared prerequisite: a clean laptop failed at "Setting up Aurora" with `initdb failed (-1073741515)` = `STATUS_DLL_NOT_FOUND`.)*
@@ -269,6 +290,36 @@ Because Windows services, the SCM, `initdb`-for-Windows, and Inno Setup **cannot
    If those two disagree, the files were replaced but the old process is still
    serving - which is precisely what the updater's health check exists to catch.
 17. 🔴 **App-only update — the ROLLBACK drill** (the go-live-critical one): apply an update package **rigged to fail its health check** (e.g. a deliberately broken build). Confirm the updater **restores `server.prev\`**, and — for a package that carried a migration — **restores the pre-update database snapshot via the `restore` verb** (proven against Postgres above), returning to exactly `1.0.0` with the pre-update data, service healthy. Then confirm the manual-recovery path: read `installer\update.log`; it must name the `server.prev\` path, the verified backup filename, and the exact one-command restore. This is the whole promise of the updater — **there is always a proven way back.**
+
+    *[Addition, 2026-12-01 — release gate (b), and how to rig it without a broken
+    build.]* `aurora-update.ps1 -DrillFailHealth` runs the REAL update with the
+    REAL package and then rolls it back on purpose. It is supervised only: the
+    wizard never passes it, and CI fails if it ever does. Do it on a TEST machine,
+    never the hospital server:
+    1. Install the hospital's current setup (1.3.0). Sign in, admit a test
+       patient, and document a MAR dose, a nursing-order completion and an I&O
+       entry. Write down what you recorded.
+    2. On the build machine, at the release commit, run
+       `installer\build.ps1 -UpdateOnly -SkipCompile`. This stages
+       `installer\payload\`, which holds `server\`, `SHA256SUMS` and
+       `aurora-update.ps1`. Copy that folder to the test machine.
+    3. In an Administrator PowerShell, run
+       `powershell -ExecutionPolicy Bypass -File <payload>\aurora-update.ps1 -PackageDir <payload> -DrillFailHealth -DrillHoldSec 120`.
+    4. When the log says `DRILL: ... Holding the validation window`, open
+       Aurora and try to save something, such as an I&O entry or a dose. It must
+       be refused with "Aurora is finishing an update … Nothing was saved",
+       while reading still works. `http://127.0.0.1:8080/healthz` shows
+       `"writesPaused":true` and the NEW build stamp.
+    5. The updater then exits **3**, with `DRILL COMPLETE`. Check:
+       - `/healthz` shows the OLD build and `writesPaused` false;
+       - `server.prev\` is gone because it was moved back;
+       - because 1.4.0 carries a migration, the log shows the pre-update database
+         restored;
+       - everything from step 1 is still there, unchanged;
+       - nothing from step 4 exists.
+    6. Then run the same package WITHOUT the switch. This is item 16's happy
+       path: exit 0 and the new build serving. Confirm that saving works again
+       and that step 1's records survived the migration.
 
 ### Measure the real GPU (the `llama-bench` step — design §5.6)
 
