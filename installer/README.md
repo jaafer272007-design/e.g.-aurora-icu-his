@@ -270,6 +270,36 @@ Because Windows services, the SCM, `initdb`-for-Windows, and Inno Setup **cannot
    serving - which is precisely what the updater's health check exists to catch.
 17. 🔴 **App-only update — the ROLLBACK drill** (the go-live-critical one): apply an update package **rigged to fail its health check** (e.g. a deliberately broken build). Confirm the updater **restores `server.prev\`**, and — for a package that carried a migration — **restores the pre-update database snapshot via the `restore` verb** (proven against Postgres above), returning to exactly `1.0.0` with the pre-update data, service healthy. Then confirm the manual-recovery path: read `installer\update.log`; it must name the `server.prev\` path, the verified backup filename, and the exact one-command restore. This is the whole promise of the updater — **there is always a proven way back.**
 
+    *[Addition, 2026-12-01 — release gate (b), and how to rig it without a broken
+    build.]* `aurora-update.ps1 -DrillFailHealth` runs the REAL update with the
+    REAL package and then rolls it back on purpose. It is supervised only: the
+    wizard never passes it, and CI fails if it ever does. Do it on a TEST machine,
+    never the hospital server:
+    1. Install the hospital's current setup (1.3.0). Sign in, admit a test
+       patient, and document a MAR dose, a nursing-order completion and an I&O
+       entry. Write down what you recorded.
+    2. On the build machine, at the release commit, run
+       `installer\build.ps1 -UpdateOnly -SkipCompile`. This stages
+       `installer\payload\`, which holds `server\`, `SHA256SUMS` and
+       `aurora-update.ps1`. Copy that folder to the test machine.
+    3. In an Administrator PowerShell, run
+       `powershell -ExecutionPolicy Bypass -File <payload>\aurora-update.ps1 -PackageDir <payload> -DrillFailHealth -DrillHoldSec 120`.
+    4. When the log says `DRILL: ... Holding the validation window`, open
+       Aurora and try to save something, such as an I&O entry or a dose. It must
+       be refused with "Aurora is finishing an update … Nothing was saved",
+       while reading still works. `http://127.0.0.1:8080/healthz` shows
+       `"writesPaused":true` and the NEW build stamp.
+    5. The updater then exits **3**, with `DRILL COMPLETE`. Check:
+       - `/healthz` shows the OLD build and `writesPaused` false;
+       - `server.prev\` is gone because it was moved back;
+       - because 1.4.0 carries a migration, the log shows the pre-update database
+         restored;
+       - everything from step 1 is still there, unchanged;
+       - nothing from step 4 exists.
+    6. Then run the same package WITHOUT the switch. This is item 16's happy
+       path: exit 0 and the new build serving. Confirm that saving works again
+       and that step 1's records survived the migration.
+
 ### Measure the real GPU (the `llama-bench` step — design §5.6)
 
 The `--parallel 4` / `--ctx-size 16384` defaults match the RTX 4060 + Qwen2.5-7B analysis (design §5); **confirm them on the real card** before go-live. `llama-bench` ships with the same llama.cpp build:

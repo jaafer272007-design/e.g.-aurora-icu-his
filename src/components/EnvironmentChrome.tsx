@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import './EnvironmentChrome.css'
 import { APP_ENV } from '../lib/env'
-import { apiHealthUrl, apiUnavailableLatch } from '../lib/api'
+import { apiHealthUrl, apiUnavailableLatch, clearForbiddenRefusal } from '../lib/api'
 import { recordAiAvailability } from '../lib/aiAvailability'
 import { recordEdition } from '../lib/edition'
 
@@ -74,6 +74,21 @@ export function EnvironmentGate({ children }: { children: ReactNode }) {
     }
     return () => window.removeEventListener('aurora:api-unavailable', onUnavailable)
   }, [])
+
+  /* AN ACCESS REFUSAL BELONGS TO ITS AREA, NOT THE SESSION (the restricted-
+     role lock-out fix). It used to stay up for good: "go back" changed the
+     URL underneath it while it still covered every screen, so one refused
+     area left a Receptionist with an app where nothing opened. Leaving the
+     area (go back / the browser's Back — both are history pops) now clears
+     it; an area that is refused again simply raises it again. The OUTAGE
+     refusal is untouched: it stays until a reload. */
+  const accessRefused = state.kind === 'api-unavailable' && state.forbidden
+  useEffect(() => {
+    if (!accessRefused) return
+    const onLeave = () => { clearForbiddenRefusal(); setState({ kind: 'ok' }) }
+    window.addEventListener('popstate', onLeave)
+    return () => window.removeEventListener('popstate', onLeave)
+  }, [accessRefused])
 
   if (state.kind === 'mismatch') {
     return (

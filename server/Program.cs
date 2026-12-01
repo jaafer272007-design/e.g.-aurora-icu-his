@@ -205,6 +205,24 @@ builder.Services.AddAuthorization();
 
 var app = builder.Build();
 app.UseCors();
+/* Update write pause (release gate (a), 2026-12-01; UpdateWritePause.cs).
+   While aurora-update.ps1 is still checking a freshly started build, every
+   database-changing /api request is refused here — after CORS (so a
+   cross-origin caller can read the refusal) and before authentication and
+   every endpoint, so nothing at all is written by a build that may yet be
+   rolled back. Reads keep working. */
+if (UpdateWritePause.IsActive())
+    Console.WriteLine("[AURORA] an update is being checked: changes are paused until the updater confirms this build (update-validation.pause).");
+app.Use(async (ctx, next) =>
+{
+    if (UpdateWritePause.IsWrite(ctx.Request) && UpdateWritePause.IsActive())
+    {
+        ctx.Response.Headers.RetryAfter = "30";
+        await Results.Json(new { error = UpdateWritePause.Message }, JsonOpts.Web, statusCode: 503).ExecuteAsync(ctx);
+        return;
+    }
+    await next();
+});
 /* Attachments upload: a 20 MB file is ~27 MB as base64 JSON - uncomfortably
    close under Kestrel's 30,000,000-byte default body cap, so near-cap files
    would fail. Raise the cap EXPLICITLY and ONLY for the attachment upload
@@ -333,7 +351,9 @@ if (!AppEnv.IsKnown)
    not enforced on the endpoints, like aiAssistant above. */
 if (Edition.IsUnrecognised)
     Console.WriteLine($"[AURORA] AURORA_EDITION is '{Edition.Raw}' — not a known edition (icu|full). Reporting the ICU edition (the module-2 screens stay hidden) until it is corrected.");
-app.MapGet("/healthz", () => Results.Json(new { status = "ok", service = "aurora-icu-api", phase = "stage10-phase3", build, environment = AppEnv.Name, aiAssistant = AiConfig.Provider == "none" ? "disabled" : "enabled", edition = Edition.Name }));
+/* writesPaused = an update is being checked and changes are refused
+   (UpdateWritePause.cs) — the updater reads it to confirm the pause lifted. */
+app.MapGet("/healthz", () => Results.Json(new { status = "ok", service = "aurora-icu-api", phase = "stage10-phase3", build, environment = AppEnv.Name, aiAssistant = AiConfig.Provider == "none" ? "disabled" : "enabled", edition = Edition.Name, writesPaused = UpdateWritePause.IsActive() }));
 
 /* /build.txt (appliance Phase 1) — the SAME two-line contract the Pages
    deploy stamps into its artifact (sha, then environment), served

@@ -7,7 +7,7 @@ import { Card } from '../../components/Card'
 import { getEncounters, getPatients, searchPatients } from '../../lib/api'
 import type { Encounter, PatientSearchResponse, PatientSummary } from '../../lib/api/types'
 import { getSession, initialsOf, profileOf } from '../../lib/session'
-import { PRINT_TEMPLATES } from './registry'
+import { PRINT_TEMPLATES, mayPrint } from './registry'
 import { displayStamp } from '../../lib/time'
 
 /** Print Center hub (/print) — pick a patient, an encounter where the
@@ -78,6 +78,9 @@ export function PrintCenter() {
   }, [rosterLoaded, patients, dischargedResp])
 
   const chosenEncounter = encounters.find(e => e.encounterId === encounterId)
+  /* only the documents whose data this role may read (registry `needs`) —
+     offering the rest would open onto a refused read */
+  const templates = useMemo(() => PRINT_TEMPLATES.filter(mayPrint), [])
 
   return (
     <div className="app-frame pc">
@@ -174,7 +177,7 @@ export function PrintCenter() {
           </Card>
 
           <Card className="pc-col pc-templates" title="3 · Document">
-            {PRINT_TEMPLATES.map(t => {
+            {templates.map(t => {
               const blocked = t.encounterScope === 'open' && chosenEncounter?.status === 'discharged'
               return (
                 <div key={t.id} className="pc-trow">
@@ -193,6 +196,13 @@ export function PrintCenter() {
                 </div>
               )
             })}
+            {templates.length < PRINT_TEMPLATES.length && (
+              <p className="pc-note">
+                {PRINT_TEMPLATES.length - templates.length} further document
+                {PRINT_TEMPLATES.length - templates.length === 1 ? ' needs' : 's need'} orders or
+                results your role does not open, so {PRINT_TEMPLATES.length - templates.length === 1 ? 'it is' : 'they are'} not listed.
+              </p>
+            )}
             <p className="pc-note">
               Documents render the clinical record as persisted — read-only, printed through the
               browser (print / save as PDF). The template list is governed by the Print Center

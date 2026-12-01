@@ -40,6 +40,23 @@
 /* weight/height capture — the "optional" marker inside a field label */
 .adm .admopt { color: var(--faint); text-transform: none; font-style: italic; letter-spacing: 0; font-weight: 400; }
 
+/* WAITING FOR A BED (owner's decision 2026-12-01) — registered patients
+   with no bed yet; the doctor or nurse places them from here */
+.adm .admwait{display:flex;flex-direction:column;gap:8px}
+.adm .admwaititem{display:flex;flex-direction:column;gap:8px;border:1px solid rgba(var(--amber-rgb),.3);
+ background:rgba(var(--amber-rgb),.05);border-radius:12px;padding:9px 12px}
+.adm .admwaitrow{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center}
+.adm .admwaittag{font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--amber);
+ border:1px solid rgba(var(--amber-rgb),.45);border-radius:7px;padding:2px 8px;white-space:nowrap}
+.adm .admwaitwho{display:flex;flex-direction:column;gap:2px;min-width:0}
+.adm .admwaitwho b{font-size:13px;color:var(--text)}
+.adm .admwaitwho small{font-size:11px;color:var(--faint)}
+.adm .admwaitnote{font-size:11.5px;color:var(--dim);font-style:italic}
+.adm .admwaitrow .admlink{align-self:center}
+.adm .admplace{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--stroke);padding-top:10px}
+.adm .admplaceacts{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+@media(max-width:620px){.adm .admwaitrow{grid-template-columns:1fr}}
+
 /* re-admission note (auto-generated MRN) */
 .admreadmit{border:1px dashed rgba(var(--cyan-rgb),.4);background:rgba(var(--cyan-rgb),.07);
  color:var(--dim);border-radius:11px;padding:10px 12px;font-size:12px;line-height:1.5}

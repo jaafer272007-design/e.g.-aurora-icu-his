@@ -174,6 +174,14 @@ Check 'aurora-update.iss no longer builds args with -InstallDir' `
   'True' (-not $iss.Contains("' -InstallDir """))
 Check 'aurora-update.iss reads the real log path back from the relay' `
   'True' ($iss.Contains('aurora-update-log.txt'))
+# The rollback drill switch rolls back a HEALTHY update on purpose. It is for a
+# supervised drill on a test install only; the wizard a hospital runs must never
+# pass it (release gate (b), 2026-12-01).
+Check 'aurora-update.iss never passes the rollback-drill switch' `
+  'True' (-not $iss.Contains('-DrillFailHealth'))
+$upd = Get-Content -Raw $updater
+Check 'the drill switch exists on the updater (the check above is not vacuous)' `
+  'True' ($upd.Contains('[switch]$DrillFailHealth'))
 
 # ---- 12-15. The FINISHED PAGE must be derived from the exit code -------------
 # It used to assert "The Aurora update has been applied." unconditionally - after

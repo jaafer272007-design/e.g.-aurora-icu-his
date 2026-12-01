@@ -95,7 +95,7 @@ export type Permission =
   | 'admissions.create'    // Inpatient Reception (Amendment 4): open an episode WITHOUT naming a bed. The split is by BED, not by endpoint — one admission path; naming a bed still costs adt.admit, which the office Administrator does not hold. The Receptionist job title already maps to the Administrator profile, so reception receives this by mapping, not by a new profile.
   | 'adt.discharge'        // Layer 2 ADT: close an encounter (doctor authority)
   | 'adt.transfer'         // Layer 2 ADT: move within the unit (nursing action)
-  | 'beds.assign'          // Ward §6 (PR A1): give a bed to an already-admitted BEDLESS patient — the awaiting-bed list's one action. Distinct from beds.manage (registry admin, not placement) and adt.admit (doctor authority; admitting INTO a bed). Office Administrator + Nurse.
+  | 'beds.assign'          // Ward §6 (PR A1): give a bed to an already-admitted BEDLESS patient — the awaiting-bed list's one action. Distinct from beds.manage (registry admin, not placement) and adt.admit (doctor authority; admitting INTO a bed). Office Administrator + Nurse, and since the owner's 2026-12-01 decision Doctor + SeniorDoctor too (the doctor or nurse places a patient the receptionist registered). Recording the diagnosis/attending with the bed costs observations.record on top — never the office profile.
   | 'users.manage'         // user administration mutations (System Administrator ONLY — moved from the office profile by the User Management design)
   | 'users.view'           // read the account list (System Administrator ONLY)
   | 'formulary.manage'     // Layer 4: maintain the drug formulary (Pharmacy authority)
@@ -130,7 +130,7 @@ const PROFILE_PERMISSIONS: Record<PermissionProfile, readonly Permission[]> = {
     'orders.modify', 'orders.discontinue', 'results.view',
     'results.acknowledge', 'results.document', 'notes.document', 'ai.view',
     'adt.admit', 'admissions.create', 'adt.discharge', 'observations.record', 'patients.measure',
-    'codestatus.set', 'attachments.view', 'attachments.add',
+    'codestatus.set', 'beds.assign', 'attachments.view', 'attachments.add',
   ],
   /* Stage 11 F4: Doctor's SUPERSET + the Consultant-tier observation
      authorities (correct/configure). HARD CONSTRAINT: these never sit
@@ -147,7 +147,7 @@ const PROFILE_PERMISSIONS: Record<PermissionProfile, readonly Permission[]> = {
     'adt.admit', 'admissions.create', 'adt.discharge', 'observations.record',
     'observations.correct', 'observations.configure', 'patients.measure',
     'assignments.manage', 'codestatus.set', 'codestatus.manage',
-    'imagingcatalog.manage', 'beds.manage',
+    'imagingcatalog.manage', 'beds.manage', 'beds.assign',
     'dispositions.manage', 'isolation.manage', 'shifts.manage',
     'attachments.view', 'attachments.add',
   ],
@@ -259,6 +259,17 @@ export function getSession(): Session | null {
 /** the current session's Bearer token, if the sign-in was API-authenticated */
 export function getToken(): string | null {
   return getSession()?.token ?? null
+}
+
+/** whether the CURRENT session's role holds `permission`. For code that must
+ *  not even ASK the server for data the role cannot read: in production a
+ *  refused (403) read raises the app-wide access refusal, so a background
+ *  read of another role's data locks the whole screen (the restricted-role
+ *  lock-out — Receptionist / Physiotherapist). No session → false. The
+ *  server enforces regardless; this only stops the client asking. */
+export function sessionMay(permission: Permission): boolean {
+  const s = getSession()
+  return s !== null && hasPermission(s.jobTitle, permission)
 }
 
 export function signIn(name: string, jobTitle: JobTitle, token?: string): void {

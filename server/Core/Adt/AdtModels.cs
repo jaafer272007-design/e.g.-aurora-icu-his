@@ -702,8 +702,14 @@ record TransferRequest(string? BedId);
    (bedless → assign, bedded → transfer), and sharing a request type would
    invite the path-sharing §3.1 forbids the first time either contract
    grows a field */
+/* Diagnosis / Attending (owner's decision, 2026-12-01 — the ICU
+   registration flow): OPTIONAL. The receptionist registers a patient with
+   no bed, no diagnosis and no attending; the doctor or nurse who places
+   the patient records the two clinical facts IN THE SAME ACT. Supplying
+   either costs observations.record on top of beds.assign (see the
+   endpoint). Omitted = the bed-only assignment, exactly as before. */
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
-record AssignBedRequest(string? BedId);
+record AssignBedRequest(string? BedId, string? Diagnosis = null, string? Attending = null);
 
 /* discharge body — OPTIONAL at the API, deliberately (flagged design
    point): the discharge POST took no body for its whole life, and every

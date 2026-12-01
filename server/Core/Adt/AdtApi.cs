@@ -59,7 +59,12 @@ static class AdtApi
            clinician-readable read here, mirroring assignments/staff.) */
         app.MapGet("/api/icu/adt/attendings", (HttpContext ctx, System.Security.Claims.ClaimsPrincipal user, AuroraDb db) =>
         {
-            if (Rbac.Deny(user, "adt.admit") is IResult denied) return denied;
+            /* adt.admit (the admission form) OR observations.record (owner's
+               decision, 2026-12-01): the nurse who places a registered
+               patient records the attending WITH the bed, from this same
+               consultant list. A staff-name list, never patient data; the
+               filter below is untouched, so the list itself does not move. */
+            if (!Rbac.Has(user, "adt.admit") && Rbac.Deny(user, "observations.record") is IResult denied) return denied;
             foreach (var key in ctx.Request.Query.Keys)
                 return ApiError.BadRequest($"unknown query parameter '{key}'");
             var attendings = db.Users.AsNoTracking().Where(u => u.Active)
@@ -1561,13 +1566,33 @@ static class AdtApi
            REFUSALS WRITE NOTHING, structurally: the handler's ONLY
            SaveChanges() sits after the last guard; there is no partial
            audit event because the event is appended in the same
-           mutation block the save commits. */
+           mutation block the save commits.
+
+           COMPLETING A REGISTRATION (owner's decision, 2026-12-01): on the
+           ICU edition the receptionist registers the patient bedless, and
+           the doctor or nurse who places them records the admission
+           diagnosis and the attending consultant WITH the bed — body
+           { bedId, diagnosis?, attending? }. Those two are CLINICAL facts:
+           supplying either costs observations.record (any doctor or nurse
+           — the bedside-clinician atom) ON TOP of beds.assign, so the
+           office Administrator's bed-only placement is unchanged and it
+           can never write a diagnosis. Both checks run with the other
+           guards, before anything is staged. The audit line keeps "to
+           {bed}" first and names what else was recorded, and a value that
+           REPLACES an earlier one says what it replaced. */
         app.MapPost("/api/icu/adt/encounters/{encounterId}/assign-bed",
             (string encounterId, AssignBedRequest req, ClaimsPrincipal user, AuroraDb db) =>
         {
             if (Rbac.Deny(user, "beds.assign") is IResult denied) return denied;
+            var newDiagnosis = string.IsNullOrWhiteSpace(req.Diagnosis) ? null : req.Diagnosis.Trim();
+            var newAttending = string.IsNullOrWhiteSpace(req.Attending) ? null : req.Attending.Trim();
+            if ((newDiagnosis is not null || newAttending is not null)
+                && Rbac.Deny(user, "observations.record") is IResult clinicalDenied) return clinicalDenied;
             if (string.IsNullOrWhiteSpace(req.BedId))
                 return ApiError.BadRequest("bedId is required");
+            foreach (var (field, value) in new[] { ("bedId", req.BedId), ("diagnosis", newDiagnosis), ("attending", newAttending) })
+                if (value is not null && value.Length > AdtLogic.MaxTextLength)
+                    return ApiError.BadRequest($"{field} exceeds {AdtLogic.MaxTextLength} characters");
             var enc = db.Encounters.FirstOrDefault(e => e.EncounterId == encounterId);
             if (enc is null) return ApiError.NotFound();
             if (enc.Status == "discharged")
@@ -1589,8 +1614,19 @@ static class AdtApi
                 return ApiError.StateConflict($"bed '{req.BedId}' is already occupied by {occupant.PatientId}");
             var actor = user.FindFirst("name")?.Value ?? "Unknown";
             var time = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm");
+            var detail = $"to {req.BedId}";
+            if (newDiagnosis is not null && newDiagnosis != enc.Diagnosis)
+            {
+                detail += enc.Diagnosis == "" ? " · diagnosis recorded" : $" · diagnosis changed (was: {enc.Diagnosis})";
+                enc.Diagnosis = newDiagnosis;
+            }
+            if (newAttending is not null && newAttending != enc.Attending)
+            {
+                detail += enc.Attending == "" ? $" · attending {newAttending}" : $" · attending {newAttending} (was: {enc.Attending})";
+                enc.Attending = newAttending;
+            }
             enc.BedId = req.BedId!;
-            enc.EventsJson = AdtLogic.AppendEvent(enc.EventsJson, new(time, actor, "bed assigned", $"to {req.BedId}"));
+            enc.EventsJson = AdtLogic.AppendEvent(enc.EventsJson, new(time, actor, "bed assigned", detail));
             db.SaveChanges();
             var name = db.AdtPatients.AsNoTracking().First(p => p.PatientId == enc.PatientId).DisplayName;
             return Results.Json(enc.ToDto(name), JsonOpts.Web);

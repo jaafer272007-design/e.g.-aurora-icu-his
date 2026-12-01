@@ -28,10 +28,12 @@
 
 /* ---------- screen preview shell ---------- */
 
+/* --bk-h: the backup-health banner's row while it shows (0 otherwise) —
+   the fixed toolbars and the preview start below it, never under it */
 .print-screen {
   min-height: 100vh;
   background: #3a4150;
-  padding: 56px 16px 40px;
+  padding: calc(56px + var(--bk-h, 0px)) 16px 40px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -41,7 +43,7 @@
 
 .print-toolbar {
   position: fixed;
-  top: 0; left: 0; right: 0;
+  top: var(--bk-h, 0px); left: 0; right: 0;
   z-index: 10;
   display: flex;
   align-items: center;
@@ -239,7 +241,7 @@
 
 .print-fmtbar {
   position: fixed;
-  top: 61px; left: 0; right: 0;
+  top: calc(61px + var(--bk-h, 0px)); left: 0; right: 0;
   z-index: 9;
   display: flex;
   flex-wrap: wrap;

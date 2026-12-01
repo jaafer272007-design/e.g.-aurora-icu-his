@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import './BackupHealthBanner.css'
 import { getBackupStatus } from '../lib/api'
@@ -53,13 +53,34 @@ export function BackupHealthBanner() {
        beats a bespoke timer */
   }, [canSee, tick, location.pathname])
 
-  if (!canSee || status === null) return null
-  if (status.health !== 'none' && status.health !== 'stale') return null
+  const shown = canSee && status !== null && (status.health === 'none' || status.health === 'stale')
+
+  /* THE BANNER TAKES ITS OWN ROW — it no longer sits ON TOP of the screen
+     (owner's report, 2026-12-01: it covered the top row of every screen —
+     the header, its back button and KPIs). Its measured height is published
+     as --bk-h; the app frame (styles/tokens.css) and the print preview's
+     fixed toolbars (print.css) move down by exactly that much, so nothing
+     is hidden beneath it. Still persistent and not dismissible (backup
+     ruling 2) — only no longer in the way. */
+  const ref = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const el = ref.current
+    if (!shown || !el) { root.style.removeProperty('--bk-h'); return }
+    const publish = () => root.style.setProperty('--bk-h', `${Math.ceil(el.getBoundingClientRect().height)}px`)
+    publish()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(publish) : null
+    ro?.observe(el)
+    return () => { ro?.disconnect(); root.style.removeProperty('--bk-h') }
+  }, [shown])
+
+  if (!shown) return null
 
   return (
-    <div className="bkbanner" role="alert">
+    <div className="bkbanner" role="alert" ref={ref}>
       <span className="bkbadge">{status.health === 'none' ? 'NO BACKUP EXISTS' : 'BACKUP STALE'}</span>
-      <span className="bkdetail">{status.healthDetail}</span>
+      {/* one line — the full sentence stays on hover and for screen readers */}
+      <span className="bkdetail" title={status.healthDetail}>{status.healthDetail}</span>
       {canManage && (
         <button className="bkgo" onClick={() => navigate('/backup')}>
           Backup &amp; Recovery →

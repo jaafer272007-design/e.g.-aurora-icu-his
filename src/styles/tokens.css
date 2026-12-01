@@ -121,6 +121,14 @@ select option,select optgroup{background:var(--optbg);color:var(--text)}
 
 /* app frame: fixed-height header + fluid shell, inner regions scroll */
 .app-frame{display:grid;grid-template-rows:auto 1fr;height:100vh;overflow:hidden}
+/* the backup-health banner's row (components/BackupHealthBanner): while it
+   shows, it publishes its height as --bk-h and every screen starts BELOW it
+   instead of underneath it. Unset (no banner) = 0 — no change. */
+.app-frame{margin-top:var(--bk-h,0px);height:calc(100vh - var(--bk-h,0px))}
+/* keep that margin INSIDE #root — without its own block formatting context
+   the frame's top margin collapses through #root, shifting the whole 100%-
+   tall root down and adding a needless page-level scroll of the same size */
+#root{display:flow-root}
 /* THE SHORT-VIEWPORT CLIPPING FIX (hands-on-testing bug, diagnosed on the
    live DOM): every screen's .shell is a single-row column grid whose row
    is IMPLICIT (auto-sized) — so any column WITHOUT its own scroll region

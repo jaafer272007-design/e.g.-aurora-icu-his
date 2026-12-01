@@ -612,7 +612,7 @@ export function MissionControl() {
               the canonical reads; decision-support pending clinical
               validation. Never on the nurse's chart (owner's decision
               2026-10-15); unchanged for every other profile. */}
-          {shown && showScores && <SofaCard state={scores.state} sofa={scores.sofa} />}
+          {shown && showScores && <SofaCard state={scores.state} sofa={scores.sofa} restricted={scores.sofaRestricted} />}
           {shown && showScores && <News2Card state={scores.state} news2={scores.news2} />}
 
           {/* LABORATORY RESULTS (renamed from Laboratory Trends) and IMAGING

@@ -1,6 +1,14 @@
 # 02_PROJECT_STATUS — Aurora HIS: the changing record
 
-**Last updated: 2026-10-16 · current through THE TWO APPROVAL CORRECTIONS on
+**Last updated: 2026-12-01 · current through THE 1.4.0 HOSPITAL UPDATE,
+PREPARED (branch `claude/restricted-role-access` from `8c116d1`; local
+verification on synthetic data; not yet merged or built): the receptionist and
+physiotherapist lock-out fixed; receptionist registration with no bed and
+doctor-or-nurse placement (bed, attending, diagnosis) from Admissions; release
+gate (a) BUILT — the update write pause plus a stop-before-backup for
+migration-bearing updates; AppVer 1.4.0. Gate (b), the failed-health rollback
+drill on a real install, is still OPEN — the record below. Prior (2026-10-16):
+THE TWO APPROVAL CORRECTIONS on
 draft PR #234 (Codex review of `72a7894`; same branch; source commits `8a0cadc`
 and `ff08a52`; pushed for review only — no merge, no installer, no hospital
 access or hospital deployment; the push republishes the STAGING frontend to
@@ -132,6 +140,93 @@ After: 21,958 → 11,177 lines; `## Current Status` and `## PR history` each
 appear once. The long-line duplicates that remain (15) are deliberate repeated
 boilerplate — one 3-line supersede note carried by five separate records — not a
 structural copy. No record's text was altered, reordered or removed.]*
+
+**2026-12-01 · THE 1.4.0 HOSPITAL UPDATE, PREPARED — RESTRICTED-ROLE ACCESS,
+RECEPTION REGISTRATION WITH DOCTOR-OR-NURSE PLACEMENT, AND RELEASE GATE (a)
+(branch `claude/restricted-role-access` from `8c116d1`, the head of draft PR
+#234; local verification on synthetic data; not yet merged, built or
+installed).** The hospital runs setup 1.3.0 (`2c92e91`), which has the lock-out
+below. This branch carries #234's nursing-orders batch plus:
+
+1. **Receptionist and physiotherapist lock-out — FIXED.** In production a
+   single 403 replaced the whole app with the access refusal, and it never
+   cleared. Two roles hit it on ordinary screens: the bed board and the chart
+   asked for SOFA's lab and order inputs (one fetch per bed), and other screens
+   read data their role does not hold. Screens now read only what the
+   signed-in role may read: SOFA is not computed for a role that cannot see
+   both inputs, and its card says why instead of showing a number built from
+   half the inputs. The access refusal belongs to the area that raised it, and
+   going back clears it. The backup health banner was corrected in the same
+   pass. Files: `usePatientScores`, `SofaCard`, `MissionControl`, `Alerts`,
+   `LabImaging`, `Statistics`, the Print Center, `EnvironmentChrome`,
+   `BackupHealthBanner`.
+2. **Registration and placement (owner's decision "A", corrected: "the bed
+   and the diagnosis can be done by the doctor or the nurse").**
+   - On the ICU edition the receptionist registers personal details only,
+     with no bed (`admissions.create`).
+   - A "Waiting for a bed" list on Admissions lets a doctor or nurse place the
+     patient, recording the bed, the attending and the diagnosis.
+   - `beds.assign` is added to Doctor and SeniorDoctor, and `/assign-bed` takes
+     optional `diagnosis` and `attending` (which cost `observations.record`).
+     01_ARCHITECTURE.md's 2026-12-01 amendment has the details.
+   - CI legs cover four cases: the office Administrator sending a diagnosis is
+     refused 403 with nothing written; the nurse places; the doctor places,
+     audited as `to <bed> · diagnosis recorded · attending <name>`; a holder
+     of neither atom is refused.
+3. **Release gate (a): write exclusion during update validation — BUILT.**
+   - **The pause.** `aurora-update.ps1` writes `update-validation.pause`
+     beside the NEW build's exe before starting it. Until the updater deletes
+     it, every non-GET `/api` request is answered 503 with nothing done, before
+     authentication (`server/Core/Shared/UpdateWritePause.cs`). Reads keep
+     working, and `/healthz` reports `writesPaused`.
+   - **What counts as healthy.** The updater accepts the new build only when
+     `/healthz` shows the right build stamp AND `writesPaused` true. Once it
+     does, the updater deletes the file and confirms the pause has lifted.
+   - **When things go wrong.** On rollback the failed build's folder goes away,
+     taking the file with it. If the pause file cannot be written, the new
+     build is never started. The file carries an `until` time (2× the health
+     wait + 120 s), so a dead updater cannot hold writes for long. An
+     unreadable file pauses for at most 15 minutes after it was written.
+   - **Stop before the backup.** A migration-bearing update (this one adds
+     `AddOrderNursingSchedule`) now stops AuroraServer BEFORE the pre-update
+     backup. Otherwise anything saved between that snapshot and the stop
+     would be discarded by a rollback. If the backup then fails, the
+     untouched old build is started again before exit 1.
+   - **Why it matters.** A rollback can no longer discard a dose, a nursing
+     completion or an I&O entry.
+4. **AppVer 1.4.0** (`installer/aurora.iss`). The updater refuses a package
+   that is not newer than the installed 1.3.0.
+
+**Verification (local, synthetic).**
+- The write-pause CI leg (production-seed job) was run locally, verbatim,
+  against the freshly built server on a scratch PostgreSQL 18 database. It
+  passed:
+  - while paused: POST, PUT and login get 503 with the update message and
+    `Retry-After`, nothing is written, and reads return 200;
+  - an expired `until` does not pause;
+  - an unreadable file pauses, but only within 15 minutes of being written;
+  - deleting the file lifts the pause on the next request, and the same write
+    then stores.
+- On Windows PowerShell 5.1:
+  - `test-update-pure.ps1`: 55/55. This includes the pause-file format under a
+    locale whose time separator is `.`, and that trap was confirmed real.
+  - `test-update-exitcodes.ps1`: 28/28.
+  - `test-version-gate.ps1`: 69/69.
+  - Every installer `.ps1` parses.
+- `tsc -b`, the five source gates, and the production `vite build` all pass.
+- Items 1–2 were checked through the API and the UI on a local
+  production-mode test copy (ICU edition, real PostgreSQL), with the
+  receptionist, nurse, doctor and physiotherapist accounts.
+
+**NOT DONE — release gate (b) stays OPEN.** The failed-health rollback drill
+must run on a real Windows install (service stop/swap/start, the DB snapshot
+restored), migration-bearing, with MAR facts, nursing completions and I&O
+present, and with writes attempted during the validation window. No machine
+here can run it: there is no administrator rights and no Windows Sandbox, and
+this PC's registered 1.0.0 install is broken and must not be touched. The
+merge to `main`, green `ci.yml` and `package-appliance.yml` runs on that
+commit, and the protected build (`build-protected.ps1 -UpdateOnly`, with the
+owner's password) also remain.
 
 **2026-10-16 · THE TWO APPROVAL CORRECTIONS ON THE ICU UPDATE — MAR REFUSED
 RETRY + NEW NURSING ORDER DRAFT SCOPE (Session 1; Codex review of `72a7894`, last

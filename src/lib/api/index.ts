@@ -41,7 +41,7 @@ import {
   deriveMissionControlLabs, deriveResultInbox,
   imagingFor, labDrawsFor,
 } from './data/results'
-import { SAMPLE_STAFF, getSession, getToken, hasPermission, profileOf, usernameOf, type JobTitle } from '../session'
+import { SAMPLE_STAFF, getSession, getToken, hasPermission, profileOf, sessionMay, usernameOf, type JobTitle } from '../session'
 import { datedEpoch, dayOffsetOf, localDayNumber, nowHm, setServerClock, timestampMinutes } from '../time'
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
@@ -73,6 +73,12 @@ export class ApiUnavailableError extends Error {}
 export type ApiRefusal = { what: string; forbidden: boolean }
 let apiUnavailableLatched: ApiRefusal | null = null
 export function apiUnavailableLatch(): ApiRefusal | null { return apiUnavailableLatched }
+/** forget a latched ACCESS refusal (a 403 — "this area is not your role's")
+ *  when the user leaves that area. Never an OUTAGE refusal: an unreachable
+ *  system of record stays refused until a reload proves otherwise. */
+export function clearForbiddenRefusal(): void {
+  if (apiUnavailableLatched?.forbidden) apiUnavailableLatched = null
+}
 /* Set by apiGet when a real read returns 403 (a PERMISSION boundary, not a
    server outage). apiUnavailable() consumes it so the full-screen refusal can
    say "you do not have access to this area" instead of the alarming
@@ -604,15 +610,19 @@ export async function getPatientDetail(patientId: string): Promise<PatientDetail
   const obs = (await getObservations(patientId).catch(() => null)) ?? []
   const latest = latestObservations(obs)
   /* the three real feeds load together; each keeps its own env-aware
-     fallback semantics */
+     fallback semantics. ROLE-SCOPED (the restricted-role lock-out fix): a
+     feed the role may not read is NOT REQUESTED — the .catch below cannot
+     help, because apiUnavailable() has already raised the app-wide access
+     refusal by the time the rejection reaches it. Unrequested = null, the
+     same honest-empty state an unreadable feed already had. */
   const [draws, timelineFeed, orders] = await Promise.all([
-    getLabDraws(patientId).catch(() => null),
+    sessionMay('results.view') ? getLabDraws(patientId).catch(() => null) : Promise.resolve(null),
     getTimeline(patientId).catch(() => [] as TimelineEvent[]),
     /* orders feed the PRODUCTION infusion derivation only — outside
        production the card keeps the demo PUMP fixture verbatim (rates,
        trends, status dots: the device-feed preview the demo has always
        shown; deriving from orders there would silently change staging) */
-    import.meta.env.VITE_APP_ENV === 'production'
+    import.meta.env.VITE_APP_ENV === 'production' && sessionMay('orders.view')
       ? getPatientOrders(patientId).catch(() => null)
       : Promise.resolve(null),
   ])
@@ -2318,9 +2328,14 @@ export function transferEncounter(encounterId: string, bedId: string): Promise<A
  *  beds.assign — office Administrator + Nurse). NOT a transfer: gives a bed
  *  to an already-admitted BEDLESS patient; the server refuses a bedded one
  *  (409 — that move is a transfer) and refuses with nothing written on a
- *  closed encounter or an unknown/retired/occupied bed. REAL-ONLY write. */
-export function assignBed(encounterId: string, bedId: string): Promise<AdtWriteResult<Encounter>> {
-  return adtPost<Encounter>(`/api/icu/adt/encounters/${encodeURIComponent(encounterId)}/assign-bed`, 'ADT bed assignment', { bedId })
+ *  closed encounter or an unknown/retired/occupied bed. REAL-ONLY write.
+ *  `clinical` (owner's decision, 2026-12-01): the doctor or nurse placing a
+ *  patient the receptionist registered records the admission diagnosis and
+ *  attending in the same act — supplying either costs observations.record
+ *  server-side, on top of beds.assign. */
+export function assignBed(encounterId: string, bedId: string,
+  clinical?: { diagnosis?: string; attending?: string }): Promise<AdtWriteResult<Encounter>> {
+  return adtPost<Encounter>(`/api/icu/adt/encounters/${encodeURIComponent(encounterId)}/assign-bed`, 'ADT bed assignment', { bedId, ...clinical })
 }
 
 /* ---------------- Layer 3 — User Administration (Aurora Core) ----------------

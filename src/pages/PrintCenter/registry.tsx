@@ -20,6 +20,7 @@ import {
   buildVitalsFlowsheet,
 } from './selectors'
 import type { PrintContext } from './types'
+import { sessionMay, type Permission } from '../../lib/session'
 
 /* ==================== Template registry ====================
    The single place a printable document is defined: id (the route
@@ -35,11 +36,25 @@ export interface PrintTemplateDef {
   orientation: 'portrait' | 'landscape'
   /** whether the hub offers discharged encounters as targets */
   encounterScope: 'open' | 'any'
+  /** the read permissions this document's DATA needs beyond patients.view
+   *  (the route's own gate). The hub offers it, and the document route
+   *  renders it, only for a role holding every one — a role without them
+   *  would draw a 403 that raises the app-wide access refusal (the
+   *  restricted-role lock-out fix). Empty = identity / observation /
+   *  timeline data only, open to every patients.view role. */
+  needs: readonly Permission[]
   /** prepared read-only data; null = the patient/encounter resolves to
    *  nothing (the locked not-found rule applies) */
   load: (patientId: string, encounterId?: string) => Promise<{ context: PrintContext } | null>
   Component: ComponentType<{ data: never }>
 }
+
+/** whether the signed-in role may open this document */
+export const mayPrint = (t: PrintTemplateDef): boolean => t.needs.every(p => sessionMay(p))
+
+const ORDERS = ['orders.view'] as const
+const RESULTS = ['results.view'] as const
+const ORDERS_RESULTS = ['orders.view', 'results.view'] as const
 
 const def = <T extends { context: PrintContext }>(t: {
   id: string
@@ -47,6 +62,7 @@ const def = <T extends { context: PrintContext }>(t: {
   description: string
   orientation: 'portrait' | 'landscape'
   encounterScope: 'open' | 'any'
+  needs: readonly Permission[]
   load: (patientId: string, encounterId?: string) => Promise<T | null>
   Component: ComponentType<{ data: T }>
 }): PrintTemplateDef => t as unknown as PrintTemplateDef
@@ -62,6 +78,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Registration-style identity and encounter summary — the file-open / transfer banner document; next-of-kin and payer as write-ins (not recorded by the system).',
     orientation: 'portrait',
     encounterScope: 'any',
+    needs: [],
     load: buildFaceSheet,
     Component: FaceSheet,
   }),
@@ -71,6 +88,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Identity, admission diagnosis, allergies, bedside snapshot, medication orders and investigations this encounter, structured write-in assessment/plan.',
     orientation: 'portrait',
     encounterScope: 'any',
+    needs: ORDERS_RESULTS,
     load: buildAdmissionNote,
     Component: AdmissionNote,
   }),
@@ -80,6 +98,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Interval events, bedside snapshot, active problems, ventilation flag, active medications, latest labs per panel, write-in assessment and plan.',
     orientation: 'portrait',
     encounterScope: 'open',
+    needs: ORDERS_RESULTS,
     load: buildDailyProgress,
     Component: DailyProgressNote,
   }),
@@ -89,6 +108,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'All active physician orders, every category, from the persisted order record; pending-signature orders labeled separately as not in force.',
     orientation: 'portrait',
     encounterScope: 'open',
+    needs: ORDERS,
     load: buildActiveOrders,
     Component: ActiveOrdersSheet,
   }),
@@ -98,6 +118,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Current medication prescriptions in full detail (dose, route, frequency, duration, PRN) from the persisted orders — never the live formulary.',
     orientation: 'portrait',
     encounterScope: 'open',
+    needs: ORDERS,
     load: buildMedicationOrders,
     Component: MedicationOrdersSheet,
   }),
@@ -107,6 +128,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'All laboratory results this encounter with reference ranges, flags, and acknowledgment status.',
     orientation: 'portrait',
     encounterScope: 'any',
+    needs: RESULTS,
     load: buildLabReport,
     Component: LabReport,
   }),
@@ -116,6 +138,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'All imaging studies this encounter with report and impression text as persisted, status progression, and acknowledgment status.',
     orientation: 'portrait',
     encounterScope: 'any',
+    needs: RESULTS,
     load: buildImagingReport,
     Component: ImagingReport,
   }),
@@ -125,6 +148,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Nursing handoff sheet: S/B/A/R write-ins with real identity, active-medication context, and the nursing documentation the feed carries.',
     orientation: 'portrait',
     encounterScope: 'open',
+    needs: ORDERS,
     load: buildSbar,
     Component: SbarSheet,
   }),
@@ -134,6 +158,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Specialist consultations in chronological order as the record carries them, plus a write-in for paper-documented consultations.',
     orientation: 'portrait',
     encounterScope: 'any',
+    needs: [],
     load: buildConsultReport,
     Component: ConsultReport,
   }),
@@ -143,6 +168,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'For moving the patient to another unit or hospital: identity, ADT record, active medications at transfer, latest labs, and handover write-ins.',
     orientation: 'portrait',
     encounterScope: 'open',
+    needs: ORDERS_RESULTS,
     load: buildTransferSummary,
     Component: TransferSummary,
   }),
@@ -152,6 +178,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Course, medications at discharge (from the discharge-cascade audit record), medications stopped during admission with reasons, changes, follow-up.',
     orientation: 'portrait',
     encounterScope: 'any',
+    needs: ORDERS_RESULTS,
     load: buildDischargeSummary,
     Component: DischargeSummary,
   }),
@@ -163,6 +190,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Doses administered this encounter — each medication’s own scheduled slots with given/held/refused status, actual time, administering nurse, and the recorded reason when a dose was not given.',
     orientation: 'portrait',
     encounterScope: 'any',
+    needs: ORDERS,
     load: buildMar,
     Component: MarSheet,
   }),
@@ -172,6 +200,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: '24 hours of charted observations as an hourly grid — vital signs, neurological assessment and fluid balance, with per-hour computed totals (Net Balance, Total I/O, GCS Total). Landscape.',
     orientation: 'landscape',
     encounterScope: 'any',
+    needs: [],
     load: buildVitalsFlowsheet,
     Component: VitalsFlowsheet,
   }),
@@ -181,6 +210,7 @@ export const PRINT_TEMPLATES: PrintTemplateDef[] = [
     description: 'Current ventilator setup from the latest charted settings (with derived Driving Pressure), plus device sections — infusion pumps, ECMO, CRRT, ICP — honestly empty until device observations exist.',
     orientation: 'portrait',
     encounterScope: 'any',
+    needs: [],
     load: buildVentDeviceReport,
     Component: VentDeviceReport,
   }),
