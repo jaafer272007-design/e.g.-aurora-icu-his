@@ -1,7 +1,10 @@
 # 02_PROJECT_STATUS — Aurora HIS: the changing record
 
-**Last updated: 2026-12-11 · current through 1.4.1, THE FIX FOR THE 1.4.0
-BLANK PAGE. Update 1.4.0 was installed at the hospital and opened as a blank
+**Last updated: 2026-12-11 · current through THE HOSPITAL SERVER'S ADDRESS.
+Hospital IT had already given the server a static address (`192.168.10.69`).
+Its desktop shortcut and `ACCESS.txt` now use that address. Staff computers
+still need it — the record below. Earlier the same day: 1.4.1, THE FIX FOR THE
+1.4.0 BLANK PAGE. Update 1.4.0 was installed at the hospital and opened as a blank
 page, because the package shipped the app's JS and CSS outside
 `wwwroot\assets`. The server was fixed by hand on site. `build.ps1` is fixed,
 and every build now checks the page's own files — the record below. Prior
@@ -158,6 +161,49 @@ appear once. The long-line duplicates that remain (15) are deliberate repeated
 boilerplate — one 3-line supersede note carried by five separate records — not a
 structural copy. No record's text was altered, reordered or removed.]*
 
+**2026-12-11 · THE HOSPITAL SERVER'S ADDRESS: ALREADY FIXED BY HOSPITAL IT; THE
+SERVER'S SHORTCUT AND SAVED ADDRESS NOW MATCH IT (on the server, over AnyDesk;
+no code change).**
+
+- **What the server's own settings show.** `ipconfig /all` on the hospital
+  server (host name `ICU-ALSAHAB`):
+  - DHCP is **off**, and the address is a static `192.168.10.69/24`;
+  - gateway `192.168.10.1`;
+  - DNS `192.168.10.100`, then `8.8.8.8`.
+
+  At install the address was DHCP-assigned `192.168.100.130`, as `ACCESS.txt`
+  recorded and warned. Hospital IT has since set it static on a new subnet.
+  That is what the installer README (item "DHCP will move the address — get a
+  static IP") asks for. No network setting was changed.
+- **Access stays by address, not by name.** The hospital's DNS server
+  (`192.168.10.100`) does not resolve `ICU-ALSAHAB` ("Server failed"), so
+  staff cannot use a `http://ICU-ALSAHAB:8080` link.
+- **Changed on the server**, in an admin PowerShell, with a literal
+  old-to-new address swap:
+  - `C:\Users\Public\Desktop\Aurora ICU.url` → `URL=http://192.168.10.69:8080`;
+  - `C:\Aurora\ACCESS.txt` → the new address. Its DHCP note is replaced by
+    "this server has a fixed (static) address. If IT ever changes it, update
+    this file and the desktop shortcut."
+
+  Both files were read back from disk afterwards.
+- **Checked.**
+  - A search of the server's Chrome and Edge bookmark files and every
+    `C:\Users\*\Desktop\*.url` found no remaining `192.168.100.130`.
+  - The positive control, the same search for the new address, finds the
+    shortcut.
+  - Opening the shortcut showed the Aurora sign-in page at
+    `192.168.10.69:8080/login`. Nobody signed in.
+- **Left as it is.** `aurora.env`'s `CORS_ORIGINS` still lists only
+  `http://192.168.100.130:8080`. This has no effect: the page and the API
+  share one origin, and the server's standard CORS policy never refuses a
+  request (`Program.cs`). Editing the file would show its secrets on screen
+  and need a service restart. Updates carry `aurora.env` across unchanged.
+- **Still OPEN.**
+  - Staff computers other than the server were not reachable. Any that saved
+    the old address need `http://192.168.10.69:8080`: a bookmark, or a copy of
+    the server's "Aurora ICU" shortcut.
+  - Release gate (b) is unchanged: still open.
+
 **2026-12-11 · 1.4.1 — THE 1.4.0 BLANK PAGE: THE BUILD IS FIXED, AND EVERY BUILD
 CHECKS THE PAGE'S OWN FILES (branch `claude/wwwroot-assets-1.4.1` from `51abcad`).**
 
@@ -172,6 +218,10 @@ CHECKS THE PAGE'S OWN FILES (branch `claude/wwwroot-assets-1.4.1` from `51abcad`
      never checks a request's origin, so the new address works. The hospital
      needs a fixed address for the server (a DHCP reservation), and then the
      shortcut and staff bookmarks need updating. Neither has been done yet.
+     *[Superseded later on 2026-12-11 by the server-address record above.
+     The server already had a static address set by hospital IT, so it needs
+     no reservation. The server's shortcut and `ACCESS.txt` now carry the new
+     address. Staff computers are still open.]*
   2. **Blank page.** The 1.4.0 package's `wwwroot` held `index-*.js` and
      `index-*.css` at its top level, but `index.html` loads them from
      `/assets/…`. The browser got 404s and drew nothing. The server itself was
