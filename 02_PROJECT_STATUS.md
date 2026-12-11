@@ -210,6 +210,12 @@ CHECKS THE PAGE'S OWN FILES (branch `claude/wwwroot-assets-1.4.1` from `51abcad`
     the page references. Each must return 200 and must not be the HTML
     fallback.
   - AppVer is 1.4.1. There is no code or schema change, so no migration.
+  - A correction to the runner itself: `verify-local.py`'s `python3`
+    stand-in called a bare `python`. In a shell where that is only the
+    Microsoft Store placeholder, two `ci.yml` steps failed with "Python was
+    not found" (frontend 10 and production-seed 07). The stand-in now runs the
+    interpreter that is running the runner (`VERIFY_LOCAL_PYTHON`), which is
+    what its header always said.
 - **Proofs.**
   - `test-spa-assets.ps1`: 24/24 on 5.1.
   - The check refuses the real 1.4.0 payload and names both missing files.

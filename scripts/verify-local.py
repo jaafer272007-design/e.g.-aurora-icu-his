@@ -218,9 +218,13 @@ class Cluster:
 
 BASH_PRELUDE = r'''
 # ---- verify-local shims (scripts/verify-local.py) ----
-# python3: this machine's Python; Windows text-mode output loses its CR.
-# The exit status is Python's own (PIPESTATUS), with or without pipefail.
-python3() { python "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
+# python3: the Python running verify-local itself (VERIFY_LOCAL_PYTHON), not
+# whatever `python` is on PATH - on Windows that can be the Microsoft Store
+# placeholder, which prints "Python was not found" and fails the step (seen
+# 2026-12-11 when the runner was started with the `py` launcher). Windows
+# text-mode output loses its CR. The exit status is Python's own (PIPESTATUS),
+# with or without pipefail.
+python3() { "$VERIFY_LOCAL_PYTHON" "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
 export -f python3
 # docker: ci.yml reaches its postgres SERVICE CONTAINER only through
 # `docker ps` (to find it) and `docker exec <id> psql|createdb ...`.
@@ -314,6 +318,7 @@ def run_job(ctx, wf, job_name, excluded):
     # GITHUB_RUN_ID is a number GitHub gives every run; ci.yml uses it to make
     # its probe codes and labels unique, so the local run needs one too.
     env.update({'CI': 'true', 'RUNNER_TEMP': ctx['tmp'], 'VERIFY_LOCAL_PG_BIN': posix(ctx['pg_bin']),
+                'VERIFY_LOCAL_PYTHON': posix(sys.executable),
                 'GITHUB_RUN_ID': ctx['run_id'], 'GITHUB_SHA': ctx['commit'], 'GITHUB_WORKSPACE': ctx['src'],
                 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8',
                 'GITHUB_OUTPUT': os.path.join(ctx['tmp'], 'github_output'),
