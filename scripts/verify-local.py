@@ -218,9 +218,13 @@ class Cluster:
 
 BASH_PRELUDE = r'''
 # ---- verify-local shims (scripts/verify-local.py) ----
-# python3: this machine's Python; Windows text-mode output loses its CR.
-# The exit status is Python's own (PIPESTATUS), with or without pipefail.
-python3() { python "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
+# python3: the Python running verify-local itself (VERIFY_LOCAL_PYTHON), not
+# whatever `python` is on PATH - on Windows that can be the Microsoft Store
+# placeholder, which prints "Python was not found" and fails the step (seen
+# 2026-12-11 when the runner was started with the `py` launcher). Windows
+# text-mode output loses its CR. The exit status is Python's own (PIPESTATUS),
+# with or without pipefail.
+python3() { "$VERIFY_LOCAL_PYTHON" "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
 export -f python3
 # docker: ci.yml reaches its postgres SERVICE CONTAINER only through
 # `docker ps` (to find it) and `docker exec <id> psql|createdb ...`.
@@ -314,6 +318,7 @@ def run_job(ctx, wf, job_name, excluded):
     # GITHUB_RUN_ID is a number GitHub gives every run; ci.yml uses it to make
     # its probe codes and labels unique, so the local run needs one too.
     env.update({'CI': 'true', 'RUNNER_TEMP': ctx['tmp'], 'VERIFY_LOCAL_PG_BIN': posix(ctx['pg_bin']),
+                'VERIFY_LOCAL_PYTHON': posix(sys.executable),
                 'GITHUB_RUN_ID': ctx['run_id'], 'GITHUB_SHA': ctx['commit'], 'GITHUB_WORKSPACE': ctx['src'],
                 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8',
                 'GITHUB_OUTPUT': os.path.join(ctx['tmp'], 'github_output'),
@@ -371,6 +376,21 @@ def http(method, url, body=None, token=None, timeout=10):
         return e.code, e.read().decode('utf-8', 'replace'), dict(e.headers)
     except Exception as e:  # noqa: BLE001 - connection refused while booting
         return 0, str(e), {}
+
+
+ASSET_REF = re.compile(r'''<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'](/[^"'#?]*)''', re.IGNORECASE)
+
+
+def page_assets(html):
+    """The root-relative scripts and stylesheets an HTML page loads, in order
+    (the same rule as installer/spa-assets.ps1: data:, http(s): and
+    protocol-relative URLs are not files the server serves)."""
+    seen = []
+    for m in ASSET_REF.finditer(html):
+        p = m.group(1)
+        if not p.startswith('//') and p not in seen:
+            seen.append(p)
+    return seen
 
 
 def wait_healthz(port, proc, seconds=180):
@@ -441,6 +461,20 @@ def appliance(ctx):
               str(hz.get('writesPaused')))
         code, body, _ = http('GET', 'http://localhost:8091/')
         check('the app page is served from the package', code == 200 and 'id="root"' in body, f'HTTP {code}')
+        # The page arriving is not the app arriving. Update 1.4.0 passed the
+        # check above and still opened blank at the hospital: its JS and CSS sat
+        # one folder above /assets, where index.html loads them from. Load every
+        # script and stylesheet the page asks for, exactly as a browser would.
+        assets = page_assets(body) if code == 200 else []
+        bad = []
+        for path in assets:
+            acode, abody, ahdr = http('GET', f'http://localhost:8091{path}')
+            ctype = next((v for k, v in ahdr.items() if k.lower() == 'content-type'), '').lower()
+            if acode != 200 or 'text/html' in ctype or not abody:
+                bad.append(f'{path} -> HTTP {acode} {ctype or "no content-type"}')
+        detail = '; '.join(bad) if bad else ('' if assets else 'the page loads no local script')
+        check('every script and stylesheet the app page loads is served (the page is not blank)',
+              code == 200 and any(a.endswith('.js') for a in assets) and not bad, detail)
         code, body, _ = http('POST', 'http://localhost:8091/api/auth/login',
                              {'username': 'admin', 'password': boot_pw})
         ct = ''
