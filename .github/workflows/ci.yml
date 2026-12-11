@@ -1534,6 +1534,16 @@ jobs:
       - name: Release version-gate tests + the committed ledger, ON 5.1
         run: .\installer\test-version-gate.ps1
 
+      # The app page's own files must ship where index.html loads them from.
+      # Update 1.4.0 (2026-12-10) put its JS and CSS one folder above where
+      # the page asks for them. The server was healthy, /healthz passed and the
+      # update reported success, but the hospital got a blank page. These are
+      # the check's own tests, the real Copy-Item behaviour that caused it,
+      # and pins that build.ps1 keeps the fix. The staging step further down
+      # then runs the same check on a real build.
+      - name: The app page's files must ship where index.html loads them (update 1.4.0 blank page), ON 5.1
+        run: .\installer\test-spa-assets.ps1
+
       # The SHIP gate (environment-separation PR-4): what Aurora ships must
       # be what Aurora verified. Pure fixture tests cover every refusal
       # class (source/ci/staging/suite evidence, fail-closed on unavailable

@@ -23,7 +23,12 @@
 ; nursing orders / nurse chart batch (#234, migration AddOrderNursingSchedule),
 ; the receptionist / physiotherapist access fixes, reception registration with
 ; doctor-or-nurse bed placement, and the update write pause (release gate (a)).
-#define AppVer  "1.4.0"
+; 1.4.1 (2026-12-11): a patch for hospitals on 1.4.0. The 1.4.0 package
+; shipped the app's JS and CSS outside wwwroot\assets, so the page opened
+; blank (build.ps1 copied into a wwwroot that did not exist yet). build.ps1 now
+; creates the folder first and refuses any build whose page is missing a file
+; (installer\spa-assets.ps1). No code or schema change: no migration.
+#define AppVer  "1.4.1"
 #define Publisher "Aurora HIS"
 
 [Setup]

@@ -373,6 +373,21 @@ def http(method, url, body=None, token=None, timeout=10):
         return 0, str(e), {}
 
 
+ASSET_REF = re.compile(r'''<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'](/[^"'#?]*)''', re.IGNORECASE)
+
+
+def page_assets(html):
+    """The root-relative scripts and stylesheets an HTML page loads, in order
+    (the same rule as installer/spa-assets.ps1: data:, http(s): and
+    protocol-relative URLs are not files the server serves)."""
+    seen = []
+    for m in ASSET_REF.finditer(html):
+        p = m.group(1)
+        if not p.startswith('//') and p not in seen:
+            seen.append(p)
+    return seen
+
+
 def wait_healthz(port, proc, seconds=180):
     end = time.time() + seconds
     while time.time() < end:
@@ -441,6 +456,20 @@ def appliance(ctx):
               str(hz.get('writesPaused')))
         code, body, _ = http('GET', 'http://localhost:8091/')
         check('the app page is served from the package', code == 200 and 'id="root"' in body, f'HTTP {code}')
+        # The page arriving is not the app arriving. Update 1.4.0 passed the
+        # check above and still opened blank at the hospital: its JS and CSS sat
+        # one folder above /assets, where index.html loads them from. Load every
+        # script and stylesheet the page asks for, exactly as a browser would.
+        assets = page_assets(body) if code == 200 else []
+        bad = []
+        for path in assets:
+            acode, abody, ahdr = http('GET', f'http://localhost:8091{path}')
+            ctype = next((v for k, v in ahdr.items() if k.lower() == 'content-type'), '').lower()
+            if acode != 200 or 'text/html' in ctype or not abody:
+                bad.append(f'{path} -> HTTP {acode} {ctype or "no content-type"}')
+        detail = '; '.join(bad) if bad else ('' if assets else 'the page loads no local script')
+        check('every script and stylesheet the app page loads is served (the page is not blank)',
+              code == 200 and any(a.endswith('.js') for a in assets) and not bad, detail)
         code, body, _ = http('POST', 'http://localhost:8091/api/auth/login',
                              {'username': 'admin', 'password': boot_pw})
         ct = ''

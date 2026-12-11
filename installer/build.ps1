@@ -35,6 +35,7 @@ $ErrorActionPreference = 'Stop'
 $root    = Split-Path -Parent $PSScriptRoot           # repo root
 $here    = $PSScriptRoot                              # installer\
 $payload = Join-Path $here 'payload'
+. (Join-Path $here 'spa-assets.ps1')   # Assert-SpaAssets: the app page's own files must ship
 Remove-Item -Recurse -Force $payload -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $payload | Out-Null
 
@@ -44,9 +45,19 @@ try {
   & npm ci
   $env:VITE_APP_ENV = 'production'
   & npx vite build --base=/
-  # the .NET server serves the SPA from wwwroot; ship the production bundle there
-  Remove-Item -Recurse -Force (Join-Path $root 'server\wwwroot\assets') -ErrorAction SilentlyContinue
-  Copy-Item -Recurse -Force (Join-Path $root 'dist\*') (Join-Path $root 'server\wwwroot')
+  # the .NET server serves the SPA from wwwroot; ship the production bundle there.
+  # Rebuilt from nothing every time, and the folder is CREATED BEFORE the copy.
+  # Until 1.4.1 this removed only wwwroot\assets and copied dist\* straight in.
+  # On a fresh checkout (wwwroot is gitignored, so it does not exist) Copy-Item
+  # then made dist\assets the destination ITSELF: the JS and CSS landed in
+  # wwwroot\ while index.html loads /assets/... . Update 1.4.0 shipped that way
+  # and opened as a blank page at the hospital (2026-12-10). Assert-SpaAssets
+  # (installer\spa-assets.ps1) now refuses any build whose page is missing a file.
+  $wwwroot = Join-Path $root 'server\wwwroot'
+  Remove-Item -Recurse -Force $wwwroot -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force -Path $wwwroot | Out-Null
+  Copy-Item -Recurse -Force (Join-Path $root 'dist\*') $wwwroot
+  Assert-SpaAssets -WwwRoot $wwwroot -Stage 'server\wwwroot, after the frontend copy'
 } finally { Pop-Location }
 
 Write-Host '== 2. self-contained server publish (win-x64) =='
@@ -98,6 +109,8 @@ if (-not $appVer) { throw 'could not read AppVer from aurora.iss' }
   -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false `
   "-p:Version=$appVer" @revArgs -o (Join-Path $payload 'server')
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
+# Checked again on the PUBLISHED copy: this wwwroot is the one that ships.
+Assert-SpaAssets -WwwRoot (Join-Path $payload 'server\wwwroot') -Stage 'the published payload, which is what ships'
 
 Write-Host '== 2b. version identity (server\version.json - for aurora-update) =='
 # A real version + migration-set identity the app-only updater reasons about (see

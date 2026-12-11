@@ -1,6 +1,11 @@
 # 02_PROJECT_STATUS — Aurora HIS: the changing record
 
-**Last updated: 2026-12-02 · current through THE 1.4.0 UPDATE PACKAGE, BUILT:
+**Last updated: 2026-12-11 · current through 1.4.1, THE FIX FOR THE 1.4.0
+BLANK PAGE. Update 1.4.0 was installed at the hospital and opened as a blank
+page, because the package shipped the app's JS and CSS outside
+`wwwroot\assets`. The server was fixed by hand on site. `build.ps1` is fixed,
+and every build now checks the page's own files — the record below. Prior
+(2026-12-02): THE 1.4.0 UPDATE PACKAGE, BUILT:
 PR #234 merged to `main` (`954c958`), and the owner ran the protected build,
 which produced `AuroraUpdate-1.4.0-PROTECTED.exe` and its ledger line
 (`release: update 1.4.0`). It is not installed at the hospital yet, and
@@ -152,6 +157,72 @@ After: 21,958 → 11,177 lines; `## Current Status` and `## PR history` each
 appear once. The long-line duplicates that remain (15) are deliberate repeated
 boilerplate — one 3-line supersede note carried by five separate records — not a
 structural copy. No record's text was altered, reordered or removed.]*
+
+**2026-12-11 · 1.4.1 — THE 1.4.0 BLANK PAGE: THE BUILD IS FIXED, AND EVERY BUILD
+CHECKS THE PAGE'S OWN FILES (branch `claude/wwwroot-assets-1.4.1` from `51abcad`).**
+
+- **At the hospital.** The owner installed `AuroraUpdate-1.4.0-PROTECTED.exe`
+  directly on the hospital server, without the gate (b) drill, because the
+  hospital had not started using Aurora. The updater reported success, but
+  Aurora would not open. Checked over AnyDesk, there were two separate causes:
+  1. **The server's network address had changed**, from `192.168.100.130`
+     to `192.168.10.69` (gateway `192.168.10.1`). The network was renumbered;
+     the update did not do this. The desktop shortcut still points to the old
+     address and times out. The firewall rule is `-Profile Any`, and the server
+     never checks a request's origin, so the new address works. The hospital
+     needs a fixed address for the server (a DHCP reservation), and then the
+     shortcut and staff bookmarks need updating. Neither has been done yet.
+  2. **Blank page.** The 1.4.0 package's `wwwroot` held `index-*.js` and
+     `index-*.css` at its top level, but `index.html` loads them from
+     `/assets/…`. The browser got 404s and drew nothing. The server itself was
+     healthy: `/healthz` reported `954c9586`, production, `writesPaused` false.
+     **Hotfix on site, 2026-12-11:** I created `C:\Aurora\server\wwwroot\assets`
+     and moved the two files into it. No restart was needed. The sign-in page
+     then loaded at `127.0.0.1:8080` and at `192.168.10.69:8080`. Nobody has
+     signed in yet.
+- **Cause.** `build.ps1` removed only `server\wwwroot\assets` and then ran
+  `Copy-Item -Recurse dist\* server\wwwroot`. `server\wwwroot` is gitignored,
+  so a fresh checkout has no such folder, and the 1.4.0 build ran in a fresh
+  worktree. When the destination folder does not exist, Copy-Item turns the
+  first directory it copies (`dist\assets`) into the destination itself.
+  That was reproduced on Windows PowerShell 5.1. Earlier releases were built
+  in a checkout where `wwwroot` already existed.
+- **Why nothing caught it.**
+  - The updater declares success on `/healthz` alone.
+  - `verify-local.py`'s package boot only checked that `GET /` contains
+    `id="root"`.
+  - CI's staging step only proved that `build.ps1` runs.
+
+  All three passed. A healthy server returning the page was taken as proof
+  that the app worked.
+- **The fix.**
+  - `build.ps1` now deletes `server\wwwroot`, creates it, and then copies.
+  - `installer/spa-assets.ps1` (`Assert-SpaAssets`) fails the build when any
+    script or stylesheet `index.html` loads is missing. It runs twice: after
+    the copy, and on the published `payload\server\wwwroot`, which is what
+    ships.
+  - `installer/test-spa-assets.ps1`, now a `ci.yml` step, has 24 checks:
+    - the reference parser;
+    - the exact 1.4.0 layout;
+    - the real Copy-Item behaviour, with the old sequence and the fixed one;
+    - pins that `build.ps1` keeps the fix.
+  - `verify-local.py`'s package boot now loads every script and stylesheet
+    the page references. Each must return 200 and must not be the HTML
+    fallback.
+  - AppVer is 1.4.1. There is no code or schema change, so no migration.
+- **Proofs.**
+  - `test-spa-assets.ps1`: 24/24 on 5.1.
+  - The check refuses the real 1.4.0 payload and names both missing files.
+  - A fresh-checkout staging run (`server\wwwroot` deleted first) produced
+    `wwwroot\assets\index-*.{js,css}` and passed both checks.
+  - `version.json` is 1.4.1 with the same migration head as 1.4.0.
+- **Not covered.** The updater still declares success on `/healthz` alone. A
+  check in `aurora-update.ps1` that the page loads would have rolled 1.4.0 back
+  by itself. It is not in this patch, because it is the rollback-critical path
+  and would need its own rehearsal.
+- **Still OPEN.** Release gate (b): the hospital now runs 1.4.0 (hand-fixed),
+  and the rollback has never been proven on a real install. GitHub Actions is
+  still billing-locked, so CI runs through `verify-local.py`.
 
 **2026-12-02 · THE 1.4.0 UPDATE PACKAGE, BUILT (`AuroraUpdate-1.4.0-PROTECTED.exe`
 from `main` `954c958`; not yet installed at the hospital; release gate (b)
