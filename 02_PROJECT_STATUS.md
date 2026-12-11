@@ -222,6 +222,13 @@ CHECKS THE PAGE'S OWN FILES (branch `claude/wwwroot-assets-1.4.1` from `51abcad`
   - A fresh-checkout staging run (`server\wwwroot` deleted first) produced
     `wwwroot\assets\index-*.{js,css}` and passed both checks.
   - `version.json` is 1.4.1 with the same migration head as 1.4.0.
+- **OWNER DECISION, 2026-12-11: save the fix to the code, and do not build or
+  install 1.4.1.** The hospital works on the hand-fixed 1.4.0, and 1.4.1
+  carries no change for it. The fix is to the build. Every later release is
+  built with it, so the next real update reaches the hospital correctly. No
+  `AuroraUpdate-1.4.1` exists, and the ledger has no 1.4.1 line.
+  `verify-local.py` passed on `67cc7f6` (tree `9917c8d9`). This record is the
+  only change after that, and it is docs only.
 - **Not covered.** The updater still declares success on `/healthz` alone. A
   check in `aurora-update.ps1` that the page loads would have rolled 1.4.0 back
   by itself. It is not in this patch, because it is the rollback-critical path
